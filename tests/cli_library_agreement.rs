@@ -52,9 +52,9 @@ fn minimal_cli_keys(text: &str) -> Vec<String> {
                 fields[0],
                 fields[3],
                 fields[1].parse::<usize>().unwrap() - 1,
-                fields[2].parse::<usize>().unwrap() - 1,
+                fields[2].parse::<usize>().unwrap(),
                 fields[4].parse::<usize>().unwrap() - 1,
-                fields[5].parse::<usize>().unwrap() - 1,
+                fields[5].parse::<usize>().unwrap(),
                 fields[6],
                 energy
             )
@@ -121,10 +121,10 @@ fn cli_minimal_output_matches_library_hits() {
                 "{}\0{}\0{}:{}\0{}:{}\0{}\0{}",
                 queries[hit.query_idx as usize].0,
                 targets.get_name(hit.target_index()),
-                hit.q_start,
-                hit.q_end,
-                hit.t_start,
-                hit.t_end,
+                hit.q_range.start,
+                hit.q_range.end,
+                hit.t_range.start,
+                hit.t_range.end,
                 hit.strand,
                 energy
             )

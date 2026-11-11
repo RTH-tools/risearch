@@ -26,10 +26,8 @@ fn setup_hit() -> (SearchHit, Vec<Base>, Vec<Base>) {
     let hit = SearchHit {
         query_idx: 0,
         target_idx: 0,
-        q_start: 0,
-        q_end: 5,
-        t_start: 0,
-        t_end: 5,
+        q_range: 0..6,
+        t_range: 0..6,
         strand: Strand::Forward,
         energy: Energy::from_kcal(-10.5),
         alignment: Some(alignment),

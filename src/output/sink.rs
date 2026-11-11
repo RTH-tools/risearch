@@ -125,10 +125,8 @@ mod tests {
         SearchHit {
             query_idx,
             target_idx: 0,
-            q_start: 0,
-            q_end: 3,
-            t_start,
-            t_end: t_start + 3,
+            q_range: 0..4,
+            t_range: t_start..t_start + 4,
             strand: Strand::Forward,
             energy: Energy::from_kcal(-1.5),
             alignment: None,

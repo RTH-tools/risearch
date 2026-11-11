@@ -36,8 +36,8 @@ use crate::types::{Energy, Strand};
 
 /// One accepted interaction: a span of a query paired against a span of a target.
 ///
-/// Coordinates are 0-based and inclusive at both ends; the output formats add 1.
-/// `t_start`/`t_end` always address the original FASTA sequence. Internally the
+/// Ranges are 0-based and half-open; the text formats print them 1-based and
+/// inclusive. `t_range` always addresses the original FASTA sequence. Internally the
 /// search uses physical duplex views ordered 3'->5' alongside the 5'->3' query;
 /// that span is converted to FASTA coordinates once when the hit is assembled.
 ///
@@ -52,14 +52,10 @@ pub struct SearchHit {
     pub query_idx: u32,
     /// Index into the target registry; see [`target_index`](Self::target_index).
     pub target_idx: u32,
-    /// First paired query position.
-    pub q_start: usize,
-    /// Last paired query position.
-    pub q_end: usize,
-    /// First paired target position.
-    pub t_start: usize,
-    /// Last paired target position.
-    pub t_end: usize,
+    /// Paired query span.
+    pub q_range: Range<usize>,
+    /// Paired target span.
+    pub t_range: Range<usize>,
     /// Target strand the duplex lies on.
     pub strand: Strand,
     /// Free energy of the duplex.
@@ -126,10 +122,8 @@ fn dedup_hits(hits: Vec<SearchHit>) -> Vec<SearchHit> {
         let key = (
             hit.target_idx,
             hit.strand,
-            hit.q_start,
-            hit.q_end,
-            hit.t_start,
-            hit.t_end,
+            hit.q_range.clone(),
+            hit.t_range.clone(),
         );
         match best.entry(key) {
             Entry::Occupied(mut e) => {
@@ -306,15 +300,6 @@ impl SearchWorker {
     }
 }
 
-/// Convert a non-empty internal half-open range to public inclusive bounds.
-fn inclusive_bounds(mut range: Range<usize>) -> (usize, usize) {
-    let start = range.start;
-    let end = range
-        .next_back()
-        .expect("extended duplex ranges must be non-empty");
-    (start, end)
-}
-
 impl SearchHit {
     /// Compare two candidates for the same bounding box.
     ///
@@ -332,15 +317,9 @@ impl SearchHit {
         })
     }
 
-    /// Map the public inclusive FASTA coordinates into a half-open range over
-    /// the strand-selected duplex target.
+    /// Map the FASTA target range onto the strand-selected duplex target.
     pub(crate) fn duplex_target_range(&self, targets: TargetView<'_>) -> Range<usize> {
-        let fasta_range = self.t_start
-            ..self
-                .t_end
-                .checked_add(1)
-                .expect("inclusive target end must fit a half-open range");
-        targets.map_target_range(self.target_index(), self.strand, fasta_range)
+        targets.map_target_range(self.target_index(), self.strand, self.t_range.clone())
     }
 
     /// [`target_idx`](Self::target_idx) as an index into the target registry.
@@ -363,17 +342,12 @@ impl SearchHit {
             t_range,
             energy,
         } = ext;
-        let (q_start, q_end) = inclusive_bounds(q_range);
-        let fasta_t_range = targets.map_target_range(seed.target_idx(), seed.strand(), t_range);
-        let (t_start, t_end) = inclusive_bounds(fasta_t_range);
 
         Self {
             query_idx: u32::try_from(query_idx).expect("query index exceeds u32"),
             target_idx: u32::try_from(seed.target_idx()).expect("target index exceeds u32"),
-            q_start,
-            q_end,
-            t_start,
-            t_end,
+            q_range,
+            t_range: targets.map_target_range(seed.target_idx(), seed.strand(), t_range),
             strand: seed.strand(),
             energy,
             alignment,
@@ -469,10 +443,10 @@ mod tests {
             hit.query_idx,
             hit.target_idx,
             hit.strand,
-            hit.q_start,
-            hit.q_end,
-            hit.t_start,
-            hit.t_end,
+            hit.q_range.start,
+            hit.q_range.end,
+            hit.t_range.start,
+            hit.t_range.end,
         )
     }
 
@@ -622,14 +596,14 @@ mod tests {
 
         assert!(!seed_only.is_empty(), "seed-only search must produce a hit");
         assert!(
-            seed_only.iter().all(|h| h.q_end < N - 1),
+            seed_only.iter().all(|h| h.q_range.end < N),
             "seed-only (`-l 0`) must stop at the mismatch, not reach the 3' end; got {:#?}",
             seed_only
         );
         assert!(
             unlimited
                 .iter()
-                .any(|h| h.q_start == 0 && h.q_end == N - 1 && h.energy.to_kcal() < 0.0),
+                .any(|h| h.q_range == (0..N) && h.energy.to_kcal() < 0.0),
             "unlimited extension must cross the mismatch and reach the query 3' end; got {:#?}",
             unlimited
         );
@@ -712,9 +686,9 @@ mod tests {
 
         let hits = search_pair(query, &target, &config).unwrap();
 
-        let span = (strand, offset, offset + query.len() - 1);
+        let span = (strand, offset..offset + query.len());
         assert!(
-            hits.iter().any(|h| (h.strand, h.t_start, h.t_end) == span),
+            hits.iter().any(|h| (h.strand, h.t_range.clone()) == span),
             "expected {span:?}, got {hits:?}"
         );
     }
@@ -806,19 +780,19 @@ mod tests {
 
                 if permissive {
                     let expected_strand = if reverse { Strand::Reverse } else { Strand::Forward };
-                    let t_end_inclusive = site + length - 1;
+                    let t_end = site + length;
                     let covers_site = planted_hits.iter().any(|h| {
                         h.strand == expected_strand
-                            && h.t_start <= site
-                            && h.t_end >= t_end_inclusive
+                            && h.t_range.start <= site
+                            && h.t_range.end >= t_end
                     });
                     prop_assert!(
                         covers_site,
-                        "planted site at FASTA {}..={} ({:?}) not covered by {} hits: {:?}",
-                        site, t_end_inclusive, expected_strand,
+                        "planted site at FASTA {}..{} ({:?}) not covered by {} hits: {:?}",
+                        site, t_end, expected_strand,
                         planted_hits.len(),
                         planted_hits.iter()
-                            .map(|h| (h.t_start, h.t_end, char::from(h.strand)))
+                            .map(|h| (h.t_range.clone(), char::from(h.strand)))
                             .collect::<Vec<_>>(),
                     );
                 }
