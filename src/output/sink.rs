@@ -77,7 +77,7 @@ impl HitSink for TextSink<'_> {
         for hit in &hits {
             let target_idx = hit.target_index();
             let target = tview.target(target_idx, hit.strand);
-            let target_range = hit.duplex_target_range(tview);
+            let target_range = tview.map_target_range(target_idx, hit.strand, hit.t_range.clone());
             let t_name = self.targets.get_name(target_idx);
             format_hit_into(
                 &mut block,

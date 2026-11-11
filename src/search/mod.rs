@@ -317,11 +317,6 @@ impl SearchHit {
         })
     }
 
-    /// Map the FASTA target range onto the strand-selected duplex target.
-    pub(crate) fn duplex_target_range(&self, targets: TargetView<'_>) -> Range<usize> {
-        targets.map_target_range(self.target_index(), self.strand, self.t_range.clone())
-    }
-
     /// [`target_idx`](Self::target_idx) as an index into the target registry.
     #[inline]
     pub fn target_index(&self) -> usize {
