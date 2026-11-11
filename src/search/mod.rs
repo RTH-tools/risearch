@@ -50,7 +50,7 @@ use crate::types::{Energy, Strand};
 pub struct SearchHit {
     /// Position in the queries passed to [`run_search`].
     pub query_idx: u32,
-    /// Index into the target registry; see [`target_index`](Self::target_index).
+    /// Index into the target registry.
     pub target_idx: u32,
     /// Paired query span.
     pub q_range: Range<usize>,
@@ -315,12 +315,6 @@ impl SearchHit {
                 (Some(_), None) => Ordering::Greater,
             }
         })
-    }
-
-    /// [`target_idx`](Self::target_idx) as an index into the target registry.
-    #[inline]
-    pub fn target_index(&self) -> usize {
-        usize::try_from(self.target_idx).expect("u32 target index must fit usize")
     }
 
     /// Convert the extension's duplex-frame target span to FASTA coordinates and

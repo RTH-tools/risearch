@@ -120,7 +120,7 @@ fn cli_minimal_output_matches_library_hits() {
             format!(
                 "{}\0{}\0{}:{}\0{}:{}\0{}\0{}",
                 queries[hit.query_idx as usize].0,
-                targets.get_name(hit.target_index()),
+                targets.get_name(hit.target_idx as usize),
                 hit.q_range.start,
                 hit.q_range.end,
                 hit.t_range.start,

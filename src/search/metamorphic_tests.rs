@@ -42,7 +42,7 @@ fn hit_key(
 ) -> impl Ord + std::fmt::Debug {
     (
         queries[hit.query_idx as usize].0.clone(),
-        targets.get_name(hit.target_index()).to_string(),
+        targets.get_name(hit.target_idx as usize).to_string(),
         (hit.q_range.start, hit.q_range.end),
         (hit.t_range.start, hit.t_range.end),
         hit.strand,
@@ -83,7 +83,7 @@ fn record_grouping_preserves_named_hits(
     let combined = TargetRegistry::build(TARGET_RECORDS.clone(), Some(NonZeroUsize::MIN)).unwrap();
 
     let hits = search(&QUERIES, &combined, &config).unwrap();
-    let touched: HashSet<_> = hits.iter().map(|hit| hit.target_index()).collect();
+    let touched: HashSet<_> = hits.iter().map(|hit| hit.target_idx as usize).collect();
     assert!(
         touched.len() >= 2,
         "corpus must place hits in more than one record, or grouping is vacuous"
@@ -252,7 +252,7 @@ fn reverse_complemented_targets_mirror_named_hits(
         .unwrap()
         .into_iter()
         .map(|mut hit| {
-            let len = TARGET_RECORDS[hit.target_index()].1.len();
+            let len = TARGET_RECORDS[hit.target_idx as usize].1.len();
             hit.t_range = len - hit.t_range.end..len - hit.t_range.start;
             hit.strand = match hit.strand {
                 Strand::Forward => Strand::Reverse,

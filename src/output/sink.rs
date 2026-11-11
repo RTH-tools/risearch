@@ -75,7 +75,7 @@ impl HitSink for TextSink<'_> {
         // `format_hit_into` reserves per hit, so the buffer sizes itself.
         let mut block = Vec::new();
         for hit in &hits {
-            let target_idx = hit.target_index();
+            let target_idx = hit.target_idx as usize;
             let target = tview.target(target_idx, hit.strand);
             let target_range = tview.map_target_range(target_idx, hit.strand, hit.t_range.clone());
             let t_name = self.targets.get_name(target_idx);

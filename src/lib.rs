@@ -32,7 +32,7 @@
 //! run_search(&queries, &targets, &opts, &sink)?;
 //!
 //! for hit in sink.into_hits() {
-//!     println!("{}\t{}", targets.get_name(hit.target_index()), hit.energy);
+//!     println!("{}\t{}", targets.get_name(hit.target_idx as usize), hit.energy);
 //! }
 //! # Ok::<(), risearch::Error>(())
 //! ```

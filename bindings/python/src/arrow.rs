@@ -89,7 +89,7 @@ impl HitSink for ArrowSink<'_> {
 
         let mut c = self.columns.lock().unwrap();
         for (h, alignment) in hits.iter().zip(&rendered) {
-            let target_idx = h.target_index();
+            let target_idx = h.target_idx as usize;
             c.query_idx.append_value(u64::from(h.query_idx));
             c.query_name.append_value(query_name);
             c.target_idx.append_value(u64::from(h.target_idx));
