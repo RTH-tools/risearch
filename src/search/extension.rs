@@ -1,11 +1,8 @@
 use std::ops::Range;
 
-use log::trace;
-
 use crate::adapter::gotoh::GotohModel;
 use crate::alignment::{self, AlignColumn};
 use crate::dp::gotoh::Gotoh;
-use crate::dp::{DpGrid, TraceOp, MAX_EXT};
 use crate::dsm::ScoringModel;
 use crate::seed::SeedHit;
 use crate::types::{Base, Energy};
@@ -17,16 +14,17 @@ pub(super) struct SeedExtension {
     pub(super) energy: Energy,
 }
 
-/// Per-worker extension engine. `MAX_EXT` bounds the buffers; raising it means
-/// changing `MAX_EXTENSION`, the clap range on `-l`, and `check_unlimited_fits`.
+/// One DP window: at most `cap` bases, as ranks.
+fn ranks(bases: impl Iterator<Item = Base>, cap: usize) -> impl Iterator<Item = u8> {
+    bases.take(cap).map(Base::as_u8)
+}
+
+/// Per-worker extension engine.
 pub(super) struct ExtensionEngine {
-    grid: DpGrid,
-    q_buf: [u8; MAX_EXT],
-    t_buf: [u8; MAX_EXT],
-    engine_left: GotohModel,
-    engine_right: GotohModel,
-    steps: Option<Vec<TraceOp>>,
+    left: GotohModel,
+    right: GotohModel,
     max_window: Option<usize>,
+    build_alignment: bool,
 }
 
 impl ExtensionEngine {
@@ -36,19 +34,17 @@ impl ExtensionEngine {
         model: &ScoringModel,
     ) -> Self {
         Self {
-            grid: DpGrid::new(max_window.unwrap_or(MAX_EXT)),
-            q_buf: [0u8; MAX_EXT],
-            t_buf: [0u8; MAX_EXT],
-            engine_left: Gotoh::new(&model.transpose()),
-            engine_right: Gotoh::new(model),
-            steps: build_alignment.then(Vec::new),
-            max_window: max_window.map(|n| n.max(1)),
+            left: Gotoh::new(&model.transpose()),
+            right: Gotoh::new(model),
+            max_window,
+            build_alignment,
         }
     }
 
     /// Extend both flanks, score the whole duplex. Left flank reversed +
     /// transposed model; right flank forward + canonical model.
     /// Left = lower duplex index: query 5' side, target 3' side.
+    /// Without a fixed window, both windows of a flank follow its query side.
     pub(super) fn extend_seed(
         &mut self,
         query: &[Base],
@@ -58,40 +54,21 @@ impl ExtensionEngine {
         let qr = seed.query_range();
         let tr = seed.target_range();
 
-        let q_left = &query[..=qr.start];
-        let t_left = &target[..=tr.start];
+        let q_left = query[..=qr.start].iter().rev().copied();
+        let t_left = target[..=tr.start].iter().rev().copied();
         let cap = self.max_window.unwrap_or(q_left.len());
-        let q_win = fill(&mut self.q_buf, q_left.iter().rev().copied(), cap);
-        let t_win = fill(&mut self.t_buf, t_left.iter().rev().copied(), cap);
-        trace!("[left] q_len={} t_len={}", q_win.len(), t_win.len());
-        let left = self.engine_left.extend(q_win, t_win, &mut self.grid);
-        if let Some(steps) = &mut self.steps {
-            steps.clear();
-            self.engine_left
-                .traceback(q_win, t_win, &self.grid, left, |step| steps.push(step));
-            steps.resize(steps.len() + qr.len(), TraceOp::Match);
-        }
+        let left = self.left.extend(ranks(q_left, cap), ranks(t_left, cap));
 
-        let q_right = &query[qr.end - 1..];
-        let t_right = &target[tr.end - 1..];
+        let q_right = query[qr.end - 1..].iter().copied();
+        let t_right = target[tr.end - 1..].iter().copied();
         let cap = self.max_window.unwrap_or(q_right.len());
-        let q_win = fill(&mut self.q_buf, q_right.iter().copied(), cap);
-        let t_win = fill(&mut self.t_buf, t_right.iter().copied(), cap);
-        trace!("[right] q_len={} t_len={}", q_win.len(), t_win.len());
-        let right = self.engine_right.extend(q_win, t_win, &mut self.grid);
-        if let Some(steps) = &mut self.steps {
-            let seed_end = steps.len();
-            self.engine_right
-                .traceback(q_win, t_win, &self.grid, right, |step| steps.push(step));
-            // Left steps arrive 5'->3'; right steps arrive 3'->5'.
-            steps[seed_end..].reverse();
-        }
+        let right = self.right.extend(ranks(q_right, cap), ranks(t_right, cap));
 
         debug_assert!(left.q_idx <= qr.start);
         debug_assert!(left.t_idx <= tr.start);
         let q_range = qr.start - left.q_idx..qr.end + right.q_idx;
         let t_range = tr.start - left.t_idx..tr.end + right.t_idx;
-        let model = &self.engine_right.scoring;
+        let model = &self.right.scoring;
         let score = model.ungapped_duplex_score(&query[qr], &target[tr])
             + Energy(left.score)
             + Energy(right.score);
@@ -104,28 +81,21 @@ impl ExtensionEngine {
         }
     }
 
-    /// Step buffer is overwritten by the next `extend_seed`; call before continuing.
+    /// Traces the last `extend_seed`; call before the next one.
     pub(super) fn materialize_alignment(
-        &self,
+        &mut self,
         query: &[Base],
         target: &[Base],
         ext: &SeedExtension,
     ) -> Option<Box<[AlignColumn]>> {
-        let steps = self.steps.as_deref()?;
+        if !self.build_alignment {
+            return None;
+        }
         let query = &query[ext.q_range.clone()];
         let target = &target[ext.t_range.clone()];
-        Some(alignment::resolve(steps, query, target))
+        let (left, right) = (self.left.trace(), self.right.trace());
+        Some(alignment::resolve(left, right, query, target))
     }
-}
-
-/// Caller controls orientation via the iterator (`.rev()` for left flank).
-fn fill(dst: &mut [u8], src: impl Iterator<Item = Base>, cap: usize) -> &[u8] {
-    let mut len = 0;
-    for (slot, base) in dst.iter_mut().zip(src.take(cap)) {
-        *slot = base.as_u8();
-        len += 1;
-    }
-    &dst[..len]
 }
 
 #[cfg(test)]
@@ -260,7 +230,7 @@ mod tests {
                     tcols
                 );
 
-                let mut seed_only = ExtensionEngine::new(Some(0), true, &model);
+                let mut seed_only = ExtensionEngine::new(Some(1), true, &model);
                 let hit = seed_only.extend_seed(&query, &target, &seed);
                 assert_eq!(hit.q_range, qs..qs + 2);
                 assert_eq!(hit.t_range, ts..ts + 2);
@@ -271,50 +241,6 @@ mod tests {
                     Energy(1000 - seed_score - 11 - 17 + 4 * penalty)
                 );
             }
-        }
-    }
-
-    #[test]
-    fn fill_walks_query_and_physical_target_together() {
-        let query = [Base::Gap, Base::A, Base::C, Base::G, Base::U];
-        let target = [Base::N, Base::U, Base::G, Base::C, Base::A, Base::Gap];
-        let expected = [Base::G, Base::C, Base::A].map(Base::as_u8);
-
-        let mut buf = [u8::MAX; 3];
-        assert_eq!(
-            fill(&mut buf, query[..4].iter().rev().copied(), 3),
-            expected
-        );
-        assert_eq!(
-            fill(&mut buf, target[..5].iter().rev().copied(), 3),
-            [Base::A, Base::C, Base::G].map(Base::as_u8)
-        );
-        assert_eq!(
-            fill(&mut buf, query[1..].iter().copied(), 3),
-            [Base::A, Base::C, Base::G].map(Base::as_u8)
-        );
-        assert_eq!(fill(&mut buf, target[2..].iter().copied(), 3), expected);
-    }
-
-    #[test]
-    fn unlimited_window_follows_the_query_not_the_target() {
-        let query = [Base::A; 5];
-        let long = [Base::A; MAX_EXT + 10];
-        let mut buf = [0u8; MAX_EXT];
-
-        // Unlimited: cap follows the query length
-        let cap = query.len();
-        assert_eq!(fill(&mut buf, query.iter().copied(), cap).len(), 5);
-        assert_eq!(fill(&mut buf, long.iter().copied(), cap).len(), 5);
-
-        // Fixed: cap is the window, independent of available sequence
-        let cap = 20;
-        assert_eq!(fill(&mut buf, query.iter().copied(), cap).len(), 5);
-        assert_eq!(fill(&mut buf, long.iter().copied(), cap).len(), 20);
-
-        // Buffer is the ceiling even when cap exceeds it
-        for cap in [usize::MAX, MAX_EXT + 1, 1] {
-            assert!(fill(&mut buf, long.iter().copied(), cap).len() <= MAX_EXT);
         }
     }
 

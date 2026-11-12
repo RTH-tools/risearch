@@ -3,7 +3,7 @@ use std::cmp::max;
 use crate::dp::gotoh::Gotoh;
 use crate::dp::scoring::GotohScoring;
 
-use super::{BestScore, DpCell, DpGrid};
+use super::{BestScore, DpCell, Scratch};
 
 impl<S: GotohScoring> Gotoh<S> {
     /// Initialize DP boundary cells.
@@ -11,25 +11,17 @@ impl<S: GotohScoring> Gotoh<S> {
     /// Returns `true` when the main DP region (`i >= 3`, `j >= 3`) exists.
     /// Returns `false` when the matrix is too small for a main-loop pass.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn init_frontier(
-        &self,
-        q_ptr: *const u8,
-        t_ptr: *const u8,
-        grid: &mut DpGrid,
-        q_len: usize,
-        t_len: usize,
-        best: &mut BestScore,
-    ) -> bool {
-        let ptr = grid.as_mut_ptr();
-        let width = grid.width();
-        let scoring = &self.scoring;
+    pub(super) fn init_frontier(scoring: &S, scratch: &mut Scratch, best: &mut BestScore) -> bool {
+        let (q_ptr, t_ptr) = (scratch.q.as_ptr(), scratch.t.as_ptr());
+        let (q_len, t_len) = (scratch.q.len(), scratch.t.len());
+        let ptr = scratch.grid.as_mut_ptr();
+        let width = scratch.grid.width();
 
         debug_assert!(width > t_len, "matrix width too small for t_len");
 
         // SAFETY: q_ptr valid for [0, q_len), t_ptr for [0, t_len), values in symbol index range.
-        // Grid is (q_len+1) x (t_len+1) via Gotoh::extend(). All accesses below are
-        // to cells (i, j) with i < q_len, j < t_len — within the allocation.
+        // Grid is (q_len+1) x (t_len+1) via Scratch::load(). All accesses below are
+        // to cells (i, j) with i < q_len, j < t_len, within the allocation.
         unsafe {
             let q0 = *q_ptr;
             let q1 = *q_ptr.add(1);

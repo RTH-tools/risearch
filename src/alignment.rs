@@ -1,7 +1,7 @@
 //! Duplex alignment columns and how each column is classified.
 //!
-//! A traceback yields a run of [`AlignColumn`]s in physical duplex order, each
-//! carrying its [`PairClass`].
+//! Traceback steps resolve into a run of [`AlignColumn`]s in physical duplex
+//! order, each carrying its [`PairClass`].
 
 use crate::dp::TraceOp;
 use crate::types::{Base, PairType};
@@ -109,11 +109,23 @@ pub fn fingerprint_symbols(columns: &[AlignColumn]) -> impl Iterator<Item = char
     columns.iter().map(|column| column.class().symbol())
 }
 
-/// Resolve duplex-ordered traceback steps against the spans they consume.
-pub(crate) fn resolve(steps: &[TraceOp], query: &[Base], target: &[Base]) -> Box<[AlignColumn]> {
+/// Resolve a duplex from its two flank tracebacks and the spans they sit in.
+///
+/// Each flank's steps run from its outer end inward, as a traceback emits them.
+/// What neither flank consumes is the ungapped seed between them.
+pub(crate) fn resolve(
+    left: &[TraceOp],
+    right: &[TraceOp],
+    query: &[Base],
+    target: &[Base],
+) -> Box<[AlignColumn]> {
+    let in_query = |steps: &[TraceOp]| steps.iter().filter(|&&s| s != TraceOp::GapT).count();
+    let seed_len = query.len() - in_query(left) - in_query(right);
+    let seed = std::iter::repeat_n(&TraceOp::Match, seed_len);
     let (mut q, mut t) = (query.iter().copied(), target.iter().copied());
-    steps
-        .iter()
+    left.iter()
+        .chain(seed)
+        .chain(right.iter().rev())
         .map(|step| match step {
             TraceOp::Match => AlignColumn::new(q.next().unwrap(), t.next().unwrap()),
             TraceOp::GapQ => AlignColumn::new(q.next().unwrap(), Base::Gap),

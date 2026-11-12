@@ -23,7 +23,7 @@
 //! Each sequence pair checks three things: every grid cell production leaves
 //! behind, state by state; the reported best score and the endpoint it names; and
 //! the trace, compared directly against the reference. Tie-breaking matches
-//! production exactly: predecessor priority PAIRED → QUERY_ONLY → TARGET_ONLY,
+//! production exactly: predecessor priority PAIRED -> QUERY_ONLY -> TARGET_ONLY,
 //! and first-seen optimal endpoint in row-major order.
 
 use super::{gotoh::Gotoh, DpGrid, TraceOp, MAX_EXT};
@@ -50,7 +50,7 @@ fn score_column_transition(
 }
 
 /// Add a transition score to a reachable predecessor; `None` stays `None`.
-/// Production uses a `NEG_INF` sentinel instead — a disagreement here catches
+/// Production uses a `NEG_INF` sentinel instead; a disagreement here catches
 /// sentinel drift.
 fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64> {
     predecessor.map(|score| score + i64::from(transition))
@@ -76,17 +76,17 @@ fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64
 ///
 /// Every cell starts unreachable. There is no local-alignment reset to zero:
 /// even a negative-scoring path must remain connected to the anchor. Empty
-/// inputs have no anchor. At the top/left edges, the missing predecessors simply
+/// inputs have no anchor. At the top/left edges, the missing predecessors
 /// leave states unreachable; there is no separate frontier implementation.
 /// Production hand-codes rows 0-2 and columns 0-2, with another path for windows
 /// shorter than three, and reaches its pointer loop only at `(3, 3)`. Here those
 /// cells come out of the same two `if` guards as every other cell.
 ///
 /// Predecessor pointers are recorded during the forward pass. Traceback is a
-/// pointer chase from the best endpoint — no score recomputation, no transition
+/// pointer chase from the best endpoint: no score recomputation, no transition
 /// lookups. Tie-breaking matches production: candidates are checked in priority
-/// order (PAIRED → QUERY_ONLY → TARGET_ONLY) and the first to beat the current
-/// best wins (`>`, not `>=`). The exhaustive test proves this across all short
+/// order (PAIRED -> QUERY_ONLY -> TARGET_ONLY) and the first to beat the current
+/// best wins (`>`, not `>=`). The exhaustive test checks this across all short
 /// inputs.
 ///
 /// Returns three facts: the full grid of `Option<i64>` scores, the best
@@ -277,7 +277,7 @@ fn naive_gotoh(
 /// the four unambiguous bases would pass without it.
 ///
 /// The result has `5^0 + 5^1 + ... + 5^max_length` entries. The caller asserts that
-/// count, so a change in enumeration cannot quietly shrink coverage.
+/// count, so a change in enumeration cannot reduce coverage unnoticed.
 fn all_sequence_windows(max_length: usize) -> Vec<Vec<u8>> {
     let alphabet = [Base::A, Base::C, Base::G, Base::N, Base::U];
     let mut windows = vec![Vec::new()];
@@ -297,7 +297,7 @@ fn all_sequence_windows(max_length: usize) -> Vec<Vec<u8>> {
 }
 
 /// Synthetic tensor with asymmetric mixed-sign entries (`-18..=10`).
-/// Different odd multipliers per axis — swapping any two coordinates changes
+/// Different odd multipliers per axis: swapping any two coordinates changes
 /// almost every cell, catching transpositions a symmetric table would hide.
 fn synthetic_table() -> DsmTable {
     std::array::from_fn(|a| {
@@ -321,21 +321,18 @@ fn exhaustive_sequences_match_the_naive_reference() {
     let windows = all_sequence_windows(MAX_LEN);
     assert_eq!(windows.len(), (5usize.pow(MAX_LEN as u32 + 1) - 1) / 4);
     let table = synthetic_table();
-    let engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
-    let mut grid = DpGrid::new(1);
+    let mut engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
     for query in &windows {
         for target in &windows {
             // The oracle allocates a fresh, fully initialized matrix. Only
             // production reuses its grid, so stale cells cannot be shared.
             let (reference, expected, trace) = naive_gotoh(query, target, &table);
-            assert_extension_matches(
-                query, target, &engine, &mut grid, &reference, expected, &trace,
-            );
+            assert_extension_matches(query, target, &mut engine, &reference, expected, &trace);
         }
     }
 }
 
-/// Cell-by-cell grid comparison. Skips gap states on the last row/column —
+/// Cell-by-cell grid comparison. Skips gap states on the last row/column:
 /// production omits those (dead-end gaps that can never close into a pair),
 /// and the reused grid may hold stale data there.
 ///
@@ -404,17 +401,13 @@ fn assert_best_score_matches_reference(
 
 /// Assert that production's traceback matches the naive reference.
 fn assert_trace_matches_reference(
-    engine: &Gotoh<ScoringModel>,
+    engine: &mut Gotoh<ScoringModel>,
     query: &[u8],
     target: &[u8],
-    grid: &DpGrid,
-    best: &super::BestScore,
     expected_trace: &[TraceOp],
 ) {
-    let mut prod_trace = Vec::new();
-    engine.traceback(query, target, grid, *best, |op| prod_trace.push(op));
     assert_eq!(
-        prod_trace.as_slice(),
+        engine.trace(),
         expected_trace,
         "trace: q={query:?} t={target:?}"
     );
@@ -425,20 +418,19 @@ fn assert_trace_matches_reference(
 fn assert_extension_matches(
     query: &[u8],
     target: &[u8],
-    engine: &Gotoh<ScoringModel>,
-    grid: &mut DpGrid,
+    engine: &mut Gotoh<ScoringModel>,
     reference: &[Vec<[Option<i64>; 3]>],
     expected: (i64, usize, usize),
     expected_trace: &[TraceOp],
 ) -> super::BestScore {
-    let best = engine.extend(query, target, grid);
-    assert_grid_matches_reference(query, target, reference, grid);
+    let best = engine.extend(query.iter().copied(), target.iter().copied());
+    assert_grid_matches_reference(query, target, reference, &engine.scratch.grid);
     if query.is_empty() || target.is_empty() {
         assert_eq!(best.score, super::NEG_INF);
         return best;
     }
     assert_best_score_matches_reference(&best, expected, query, target);
-    assert_trace_matches_reference(engine, query, target, grid, &best, expected_trace);
+    assert_trace_matches_reference(engine, query, target, expected_trace);
     best
 }
 
@@ -450,7 +442,9 @@ fn assert_extension_matches(
 /// 256-long window accumulates close to `NEG_INF`'s headroom limit.
 #[test]
 fn boundary_dimensions_and_extreme_scores_match_wide_reference() {
-    let mut grid = DpGrid::new(1);
+    // One engine across both scales, so its grid carries cells of the other table.
+    let zero = [[[[0; 6]; 6]; 6]; 6];
+    let mut engine = Gotoh::new(&ScoringModel::new(&zero, Energy(0), Energy(0)));
     for scale in [1, super::MAX_TRANSITION_SCORE as i32] {
         let mut table = [[[[0; 6]; 6]; 6]; 6];
         for (a, slab) in table.iter_mut().enumerate() {
@@ -462,24 +456,29 @@ fn boundary_dimensions_and_extreme_scores_match_wide_reference() {
                 }
             }
         }
+        engine.scoring = ScoringModel::new(&table, Energy(0), Energy(0));
         for qlen in [256, 1, 3, 0, 255, 2, 4] {
             for tlen in [0, 256, 2, 255, 1, 4, 3] {
                 let query: Vec<_> = (0..qlen).map(|i| 1 + (i % 5) as u8).collect();
                 let target: Vec<_> = (0..tlen).map(|i| 5 - (i % 5) as u8).collect();
                 let (reference, expected, trace) = naive_gotoh(&query, &target, &table);
-                let engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
                 assert_extension_matches(
-                    &query, &target, &engine, &mut grid, &reference, expected, &trace,
+                    &query,
+                    &target,
+                    &mut engine,
+                    &reference,
+                    expected,
+                    &trace,
                 );
             }
         }
     }
 }
 
-// The fixed tables above are closed-form — a wrong row-profile coordinate can
+// The fixed tables above are closed-form: a wrong row-profile coordinate can
 // stay consistent across every cell it reaches. Drawing all 1_296 entries (6^4)
 // independently breaks that: a wrong lane has no relation to the right one.
-// The distribution is 4 parts zero, 4 parts small, 1 part +MAX, 1 part −MAX,
+// The distribution is 4 parts zero, 4 parts small, 1 part +MAX, 1 part -MAX,
 // keeping ties common while mixing in extreme accumulation.
 //
 // Windows arrive in batches through a single reused grid, exercising reuse
@@ -505,11 +504,10 @@ mod generated {
         ) {
             let mut table = [[[[0; 6]; 6]; 6]; 6];
             for (cell, value) in table.iter_mut().flatten().flatten().flatten().zip(entries) { *cell = value; }
-            let mut grid = DpGrid::new(1);
+            let mut engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
             for (query, target) in windows {
                 let (reference, expected, trace) = naive_gotoh(&query, &target, &table);
-                let engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
-                assert_extension_matches(&query, &target, &engine, &mut grid, &reference, expected, &trace);
+                assert_extension_matches(&query, &target, &mut engine, &reference, expected, &trace);
             }
         }
     }

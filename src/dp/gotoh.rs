@@ -1,8 +1,7 @@
 //! Gotoh 3-state DP recurrence.
 //!
-//! This module implements the core DP engine for directional extension and
-//! obtains every transition score through [`GotohScoring`]. Its three states
-//! differ only in coordinate consumption:
+//! DP engine for extension in one direction. Every transition score comes
+//! from [`GotohScoring`]. The three states differ only in what they consume:
 //! - `M`: consume one symbol from `q` and `t`
 //! - `GapQ`: consume one symbol from `q`
 //! - `GapT`: consume one symbol from `t`
@@ -12,26 +11,28 @@
 //!
 //! # Index safety
 //!
-//! All index arguments to point-lookup and slice-accessor methods must be in
-//! the valid symbol index range of the scoring source. Callers hand
-//! `Gotoh::extend()` the window already materialized as dense symbol indices.
+//! Symbols must be valid indices for the scoring source. Callers hand
+//! `Gotoh::extend()` each window as such indices.
 
 use crate::dp::scoring::GotohScoring;
 use log::trace;
 
-use super::{is_valid_score, BestScore, DpGrid, TraceOp, MAX_EXT, NEG_INF};
+use super::{is_valid_score, BestScore, Scratch, TraceOp, MAX_EXT, NEG_INF};
 
 #[inline(always)]
 fn is_transition(val: i32, pred: i32, score: i32) -> bool {
     is_valid_score(pred) && val == pred + score
 }
 
-/// A Gotoh 3-state DP engine.
+/// A Gotoh 3-state DP engine with the work memory of its last pass.
 ///
-/// Direction-agnostic: each instance corresponds to one orientation of the
-/// underlying scoring source.
+/// Has no direction of its own: one instance per orientation of the scoring
+/// source.
 pub struct Gotoh<S: GotohScoring> {
     pub(crate) scoring: S,
+    pub(super) scratch: Scratch,
+    best: BestScore,
+    steps: Vec<TraceOp>,
 }
 
 impl<S: GotohScoring> Gotoh<S> {
@@ -42,90 +43,89 @@ impl<S: GotohScoring> Gotoh<S> {
     {
         Self {
             scoring: scoring.clone(),
+            scratch: Scratch::default(),
+            best: BestScore::new(0),
+            steps: Vec::new(),
         }
     }
 
-    #[cfg_attr(feature = "prof", inline(never))]
-    /// DP forward pass over one extension window, reusing the caller's grid.
+    /// DP forward pass over one extension window.
     ///
-    /// `q` and `t` hold rank-indexed symbols in DP order: position 0 is the
-    /// anchor column at the seed boundary. Neither may exceed [`MAX_EXT`] — the
+    /// `q` and `t` yield rank-indexed symbols in DP order: position 0 is the
+    /// anchor column at the seed boundary. Neither may exceed [`MAX_EXT`]: the
     /// NEG_INF drift proof is only valid within that bound.
-    pub fn extend(&self, q: &[u8], t: &[u8], grid: &mut DpGrid) -> BestScore {
-        let (q_len, t_len) = (q.len(), t.len());
+    #[cfg_attr(feature = "prof", inline(never))]
+    pub fn extend(
+        &mut self,
+        q: impl Iterator<Item = u8>,
+        t: impl Iterator<Item = u8>,
+    ) -> BestScore {
+        let (scoring, scratch) = (&self.scoring, &mut self.scratch);
+        scratch.load(q, t);
+        let (q_len, t_len) = (scratch.q.len(), scratch.t.len());
+        trace!("q_len={q_len} t_len={t_len}");
 
         debug_assert!(
             q_len <= MAX_EXT && t_len <= MAX_EXT,
             "DP window exceeds MAX_EXT: {q_len}x{t_len}"
         );
 
-        // A one-position window scores only its anchor, and an empty one has no
-        // anchor at all. Taking that branch first means the raw reads below are
-        // covered by a check the hot path already pays for.
-        if q_len <= 1 || t_len <= 1 {
-            return match (q.first(), t.first()) {
-                (Some(&q0), Some(&t0)) => BestScore::new(self.scoring.boundary(q0, t0)),
+        // A window of one scores only its anchor; an empty one has no anchor.
+        // Checking this first also covers the raw reads below.
+        self.best = if q_len <= 1 || t_len <= 1 {
+            match (scratch.q.first(), scratch.t.first()) {
+                (Some(&q0), Some(&t0)) => BestScore::new(scoring.boundary(q0, t0)),
                 _ => BestScore::new(NEG_INF),
-            };
-        }
+            }
+        } else {
+            // SAFETY: both windows hold at least 2 symbols per the check above.
+            let q0 = unsafe { *scratch.q.as_ptr() };
+            let t0 = unsafe { *scratch.t.as_ptr() };
+            let mut best = BestScore::new(scoring.boundary(q0, t0));
 
-        let q_ptr = q.as_ptr();
-        let t_ptr = t.as_ptr();
+            if Self::init_frontier(scoring, scratch, &mut best) {
+                Self::main_loop(scoring, scratch, &mut best);
+            }
 
-        // SAFETY: both windows hold at least 2 symbols per the check above.
-        let q0 = unsafe { *q_ptr };
-        let t0 = unsafe { *t_ptr };
-        let mut best = BestScore::new(self.scoring.boundary(q0, t0));
+            trace!(
+                "dp result: score={} q_idx={} t_idx={}",
+                best.score,
+                best.q_idx,
+                best.t_idx,
+            );
 
-        grid.resize(t_len + 1, q_len + 1);
-
-        let has_main_region = self.init_frontier(q_ptr, t_ptr, grid, q_len, t_len, &mut best);
-        if has_main_region {
-            self.main_loop(q_ptr, t_ptr, grid, q_len, t_len, &mut best);
-        }
-
-        trace!(
-            "dp result: score={} q_idx={} t_idx={}",
-            best.score,
-            best.q_idx,
-            best.t_idx,
-        );
-
-        best
+            best
+        };
+        self.best
     }
 
-    /// Walk the filled grid backward from `best` to recover the state-transition
-    /// path, emitting each step to the closure, endpoint first.
-    pub(crate) fn traceback(
-        &self,
-        q: &[u8],
-        t: &[u8],
-        grid: &DpGrid,
-        best: BestScore,
-        mut emit: impl FnMut(TraceOp),
-    ) {
-        let (mut i, mut j) = (best.q_idx, best.t_idx);
+    /// Walk the grid of the last pass backward from its best cell and return the
+    /// state-transition path, endpoint first.
+    pub(crate) fn trace(&mut self) -> &[TraceOp] {
+        let (scoring, best) = (&self.scoring, self.best);
+        let Scratch { grid, q, t } = &self.scratch;
+        let steps = &mut self.steps;
+        steps.clear();
+        // The position is what is left of each window.
+        let (Some(mut q), Some(mut t)) = (q.get(..=best.q_idx), t.get(..=best.t_idx)) else {
+            return steps;
+        };
         let mut state = TraceOp::Match;
 
-        while i > 0 || j > 0 {
-            let next = match state {
-                TraceOp::Match if i > 0 && j > 0 => {
+        while q.len() > 1 || t.len() > 1 {
+            let (i, j) = (q.len() - 1, t.len() - 1);
+            state = match (state, q, t) {
+                (TraceOp::Match, &[.., qi_prev, qi], &[.., tj_prev, tj]) => {
                     let c = grid.get(i, j);
                     let diag = grid.get(i - 1, j - 1);
 
-                    let qi_prev = q[i - 1];
-                    let qi = q[i];
-                    let tj_prev = t[j - 1];
-                    let tj = t[j];
+                    steps.push(TraceOp::Match);
 
-                    emit(TraceOp::Match);
+                    let r#match = scoring.r#match(qi_prev, qi, tj_prev, tj);
+                    let close_query_gap = scoring.close_query_gap(qi_prev, qi, tj);
+                    let close_target_gap = scoring.close_target_gap(qi, tj_prev, tj);
 
-                    let r#match = self.scoring.r#match(qi_prev, qi, tj_prev, tj);
-                    let close_query_gap = self.scoring.close_query_gap(qi_prev, qi, tj);
-                    let close_target_gap = self.scoring.close_target_gap(qi, tj_prev, tj);
-
-                    i -= 1;
-                    j -= 1;
+                    (q, t) = (&q[..i], &t[..j]);
 
                     if is_transition(c.m, diag.m, r#match) {
                         TraceOp::Match
@@ -141,20 +141,16 @@ impl<S: GotohScoring> Gotoh<S> {
                         break;
                     }
                 }
-                TraceOp::GapQ if i > 0 => {
+                (TraceOp::GapQ, &[.., qi_prev, qi], &[.., tj]) => {
                     let c = grid.get(i, j);
                     let up = grid.get(i - 1, j);
 
-                    let qi_prev = q[i - 1];
-                    let qi = q[i];
-                    let tj = t[j];
+                    steps.push(TraceOp::GapQ);
 
-                    emit(TraceOp::GapQ);
+                    let open_query_gap = scoring.open_query_gap(qi_prev, qi, tj);
+                    let extend_query_gap = scoring.extend_query_gap(qi_prev, qi);
 
-                    let open_query_gap = self.scoring.open_query_gap(qi_prev, qi, tj);
-                    let extend_query_gap = self.scoring.extend_query_gap(qi_prev, qi);
-
-                    i -= 1;
+                    q = &q[..i];
 
                     if is_transition(c.gap_q, up.m, open_query_gap) {
                         TraceOp::Match
@@ -168,20 +164,16 @@ impl<S: GotohScoring> Gotoh<S> {
                         break;
                     }
                 }
-                TraceOp::GapT if j > 0 => {
+                (TraceOp::GapT, &[.., qi], &[.., tj_prev, tj]) => {
                     let c = grid.get(i, j);
                     let left = grid.get(i, j - 1);
 
-                    let qi = q[i];
-                    let tj_prev = t[j - 1];
-                    let tj = t[j];
+                    steps.push(TraceOp::GapT);
 
-                    emit(TraceOp::GapT);
+                    let open_target_gap = scoring.open_target_gap(qi, tj_prev, tj);
+                    let extend_target_gap = scoring.extend_target_gap(tj_prev, tj);
 
-                    let open_target_gap = self.scoring.open_target_gap(qi, tj_prev, tj);
-                    let extend_target_gap = self.scoring.extend_target_gap(tj_prev, tj);
-
-                    j -= 1;
+                    t = &t[..j];
 
                     if is_transition(c.gap_t, left.m, open_target_gap) {
                         TraceOp::Match
@@ -197,31 +189,29 @@ impl<S: GotohScoring> Gotoh<S> {
                 }
                 _ => break,
             };
-            state = next;
         }
+        steps
     }
 }
 
 #[cfg(test)]
 mod tests {
-    // End-to-end tests for the DP algorithm are located in the /tests directory.
+    // The DP is compared with a slow reference in `reference_tests.rs`.
 
     use super::is_transition;
     use crate::dp::NEG_INF;
 
-    /// `is_transition` must reject a predecessor whose state is unreachable
-    /// (NEG_INF sentinel), even when the arithmetic identity coincidentally
-    /// holds. Without the `is_valid_score(pred)` guard, traceback could
-    /// follow a phantom predecessor through the NEG_INF region.
+    /// An unreachable predecessor (NEG_INF) must be rejected even when the sum
+    /// matches by chance. Otherwise traceback could step into the NEG_INF
+    /// region.
     ///
-    /// Catches the `&& → ||` mutation surfaced by cargo-mutants on this fn.
+    /// Guards against `&&` turning into `||`, found by cargo-mutants.
     #[test]
     fn is_transition_rejects_invalid_pred_with_coincidental_arithmetic() {
         let score = 100;
         let val = NEG_INF + score;
-        // pred is NEG_INF (invalid). val happens to equal pred + score.
-        // Under `&& `: returns false (invalid pred fails the guard).
-        // Under `||`: would return true (arithmetic check matches).
+        // pred is NEG_INF; val equals pred + score by chance.
+        // `&&` gives false, `||` would give true.
         assert!(
             !is_transition(val, NEG_INF, score),
             "is_transition must reject invalid predecessor regardless of arithmetic"
@@ -230,31 +220,29 @@ mod tests {
 
     #[test]
     fn is_transition_accepts_valid_pred_with_matching_arithmetic() {
-        // Normal happy path: pred reachable, arithmetic matches → true.
+        // pred reachable, sum matches -> true
         assert!(is_transition(150, 50, 100));
     }
 
     #[test]
     fn is_transition_rejects_valid_pred_with_mismatched_arithmetic() {
-        // Pred reachable but arithmetic doesn't match → false.
-        // Catches mutations that drop the `==` check.
+        // pred reachable, sum differs -> false. Guards the `==` check.
         assert!(!is_transition(151, 50, 100));
     }
 
     #[test]
     fn is_transition_rejects_invalid_pred_with_mismatched_arithmetic() {
-        // Both conditions fail → false. Baseline correctness check.
+        // neither holds -> false
         assert!(!is_transition(0, NEG_INF, 100));
     }
 
-    /// Small safety-focused domain for the interpreter: early returns, both tiny
-    /// frontiers, the 3x3 corner, the pointer-based interior, and shrink/reuse.
-    /// Execution alone is the check; these shapes are compared against the
-    /// reference by the exhaustive and generated tests.
+    /// Shapes for Miri: early returns, both tiny frontiers, the 3x3 corner, the
+    /// pointer interior, shrink and reuse. Running clean is the check; the
+    /// exhaustive and generated tests compare these shapes with the reference.
     #[cfg(miri)]
     #[test]
     fn frontier_and_grid_reuse_safety() {
-        use crate::dp::{gotoh::Gotoh, DpGrid};
+        use crate::dp::gotoh::Gotoh;
         use crate::dsm::{DsmTable, ScoringModel};
         use crate::types::Energy;
 
@@ -267,10 +255,9 @@ mod tests {
                 })
             })
         });
-        let engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
+        let mut engine = Gotoh::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
         let query = [1, 3, 2, 5, 4, 1];
         let target = [5, 2, 3, 1, 4, 3];
-        let mut grid = DpGrid::new(1);
         for (qlen, tlen) in [
             (0, 0),
             (0, 1),
@@ -287,10 +274,8 @@ mod tests {
             (1, 6),
         ] {
             let (q, t) = (&query[..qlen], &target[..tlen]);
-            let best = engine.extend(q, t, &mut grid);
-            if !q.is_empty() && !t.is_empty() {
-                engine.traceback(q, t, &grid, best, |_, _, _| {});
-            }
+            engine.extend(q.iter().copied(), t.iter().copied());
+            engine.trace();
         }
     }
 }

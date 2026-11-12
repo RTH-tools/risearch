@@ -2,7 +2,7 @@
 //!
 //! A window arrives as dense `u8` ranks in DP order, every transition score
 //! comes from a [`GotohScoring`] implementation, and results are plain `i32`.
-//! The caller owns the symbols' meaning and any interpretation of a trace.
+//! What symbols and traces mean is up to the caller.
 
 mod core;
 pub mod gotoh;
@@ -54,7 +54,7 @@ pub(crate) const MAX_TRANSITION_SCORE: i64 = 1_200_000;
 
 // Compile-time proof that NEG_INF arithmetic is safe for MAX_EXT.
 const _: () = {
-    // Longest path through MAX_EXT × MAX_EXT grid
+    // Longest path through MAX_EXT x MAX_EXT grid
     let max_drift = 2 * MAX_EXT as i64 * MAX_TRANSITION_SCORE;
     let neg_inf_abs = -(NEG_INF as i64);
 
@@ -101,7 +101,7 @@ impl BestScore {
     }
 }
 
-/// Compares and returns the maximum of three values.
+/// Maximum of three values.
 #[inline(always)]
 pub(super) fn max3(a: i32, b: i32, c: i32) -> i32 {
     max(max(a, b), c)
@@ -109,9 +109,9 @@ pub(super) fn max3(a: i32, b: i32, c: i32) -> i32 {
 
 /// Single DP cell: all three state scores packed together.
 ///
-/// `repr(C)` guarantees field order and no padding (3 × i32 = 12 bytes).
-/// Every access in the DP touches multiple states at the same (i,j),
-/// so interleaving them maximizes cache line utilization.
+/// `repr(C)` guarantees field order and no padding (3 x i32 = 12 bytes).
+/// The DP reads several states of one (i,j) together, so they sit side by
+/// side in memory.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct DpCell {
@@ -131,23 +131,16 @@ impl DpCell {
 /// Interleaved DP grid storing `DpCell` per position.
 ///
 /// Row-major layout: cell (i, j) is at index `i * width + j`.
-/// Reused across extensions (resized, not reallocated).
-pub struct DpGrid {
+/// Reused across extensions: grows on demand, never cleared.
+#[derive(Default)]
+pub(crate) struct DpGrid {
     data: Vec<DpCell>,
     width: usize,
 }
 
 impl DpGrid {
-    pub fn new(max_extension: usize) -> Self {
-        let side = max_extension.min(MAX_EXT).saturating_add(1).max(1);
-        Self {
-            data: vec![DpCell::EMPTY; side * side],
-            width: side,
-        }
-    }
-
     /// Resize without clearing. Caller must ensure all accessed cells are initialized.
-    /// This is critical for performance (avoids O(n²) overhead per extension).
+    /// Clearing would cost O(n^2) per extension.
     #[inline]
     pub(super) fn resize(&mut self, width: usize, height: usize) {
         let new_len = width * height;
@@ -169,8 +162,8 @@ impl DpGrid {
             self.data.len()
         );
         // SAFETY: Bounds verified by debug_assert above. In release, callers
-        // (init, core, traceback) only access indices within the grid allocation
-        // established by grid.resize(t_len+1, q_len+1).
+        // (init, core, trace) only access indices within the grid allocation
+        // established by Scratch::load().
         unsafe { *self.data.get_unchecked(idx) }
     }
 
@@ -185,13 +178,31 @@ impl DpGrid {
     }
 }
 
+/// Work memory of one pass: both windows in DP order and the grid sized for them.
+#[derive(Default)]
+struct Scratch {
+    grid: DpGrid,
+    q: Vec<u8>,
+    t: Vec<u8>,
+}
+
+impl Scratch {
+    /// The only writer of the windows, so the grid always fits them.
+    fn load(&mut self, q: impl Iterator<Item = u8>, t: impl Iterator<Item = u8>) {
+        self.q.clear();
+        self.q.extend(q);
+        self.t.clear();
+        self.t.extend(t);
+        self.grid.resize(self.t.len() + 1, self.q.len() + 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::BestScore;
 
-    /// Only a strict improvement may move the endpoint. Equal-scoring cells are
-    /// visited in DP order, so accepting ties would silently hand the endpoint to
-    /// whichever cell happens to be scanned last.
+    /// Only a strictly better cell may move the endpoint. Cells are visited in
+    /// DP order, so accepting ties would move it to the last equal cell.
     #[test]
     fn best_score_keeps_the_first_endpoint_of_an_equal_score() {
         let mut best = BestScore::new(0);
