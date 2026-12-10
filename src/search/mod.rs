@@ -112,40 +112,14 @@ impl HitSink for VecSink {
     }
 }
 
-/// Collapse hits sharing a bounding box (target, strand and extended span) to
-/// the single best one under [`SearchHit::cmp`]. Caller guarantees all hits
-/// belong to one query, so this is globally exact for that query.
-fn dedup_hits(hits: Vec<SearchHit>) -> Vec<SearchHit> {
-    use std::collections::hash_map::Entry;
-    let mut best = HashMap::with_capacity(hits.len());
-    for hit in hits {
-        let key = (
-            hit.target_idx,
-            hit.strand,
-            hit.q_range.clone(),
-            hit.t_range.clone(),
-        );
-        match best.entry(key) {
-            Entry::Occupied(mut e) => {
-                if hit.cmp(e.get()).is_lt() {
-                    e.insert(hit);
-                }
-            }
-            Entry::Vacant(e) => {
-                e.insert(hit);
-            }
-        }
-    }
-    best.into_values().collect()
-}
-
 /// Run search, handing every query's hits to `sink` as they are produced.
 /// Returns the number of hits handed over.
 ///
 /// Parallelizes over queries: each rayon worker owns one query end-to-end —
 /// seed it against the shared target SA, extend, dedup — then hands the hits to
-/// the sink and frees its per-query state. Peak RAM is therefore bounded by the
-/// concurrent workers' per-query state plus whatever the sink retains, not by the
+/// the sink. It keeps its dedup table, sized for its largest query so far, until
+/// its rayon job ends. Peak RAM is therefore bounded by the concurrent workers'
+/// per-query state and dedup tables plus whatever the sink retains, not by the
 /// total hit count.
 ///
 /// Queries arrive at the sink in completion order, and hits within a query in
@@ -177,6 +151,15 @@ pub fn run_search(
     }
 
     check_unlimited_fits(&queries, opts)?;
+    // `SearchHit` packs both record indices as `u32`.
+    if queries.len().max(targets.len()) > u32::MAX as usize {
+        return Err(Error::Input(format!(
+            "{} queries and {} targets; at most {} of each are supported",
+            queries.len(),
+            targets.len(),
+            u32::MAX
+        )));
+    }
     log_search_banner(&queries, targets, opts);
 
     let ctx = SearchContext {
@@ -216,10 +199,10 @@ struct SearchContext<'a> {
     model: ScoringModel,
 }
 
-/// Unlimited extension (`-l -1`) promises to span the whole query, but the DP
-/// buffers cap each side at MAX_EXT. Refuse rather than silently clamp: a query
-/// longer than the cap cannot be served as requested. (Mirrors clap rejecting an
-/// explicit `-l > MAX_EXTENSION`.)
+/// Unlimited extension (`-l -1`) promises to span the whole query, but a DP
+/// window is limited to MAX_EXT per side. Refuse rather than silently clamp: a
+/// query longer than the cap cannot be served as requested. (Mirrors clap
+/// rejecting an explicit `-l > MAX_EXTENSION`.)
 fn check_unlimited_fits(queries: &QueryRegistry, opts: &SearchConfig) -> Result<()> {
     if !opts.extend.is_unlimited() {
         return Ok(());
@@ -253,8 +236,10 @@ fn log_search_banner(queries: &QueryRegistry, targets: &TargetRegistry, opts: &S
     );
 }
 
+/// What one rayon job reuses from query to query.
 struct SearchWorker {
     extension: ExtensionEngine,
+    dedup: HashMap<(u32, Strand, Range<usize>, Range<usize>), SearchHit>,
 }
 
 impl SearchWorker {
@@ -265,6 +250,7 @@ impl SearchWorker {
                 opts.extend.build_alignment,
                 model,
             ),
+            dedup: HashMap::new(),
         }
     }
 
@@ -295,8 +281,35 @@ impl SearchWorker {
         Ok(if opts.filter.no_dedup {
             hits
         } else {
-            dedup_hits(hits)
+            self.dedup_hits(hits)
         })
+    }
+
+    /// Collapse hits sharing a bounding box (target, strand and extended span) to
+    /// the single best one under [`SearchHit::cmp`]. Caller guarantees all hits
+    /// belong to one query, so this is globally exact for that query.
+    fn dedup_hits(&mut self, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+        use std::collections::hash_map::Entry;
+        self.dedup.reserve(hits.len());
+        for hit in hits {
+            let key = (
+                hit.target_idx,
+                hit.strand,
+                hit.q_range.clone(),
+                hit.t_range.clone(),
+            );
+            match self.dedup.entry(key) {
+                Entry::Occupied(mut e) => {
+                    if hit.cmp(e.get()).is_lt() {
+                        e.insert(hit);
+                    }
+                }
+                Entry::Vacant(e) => {
+                    e.insert(hit);
+                }
+            }
+        }
+        self.dedup.drain().map(|(_, hit)| hit).collect()
     }
 }
 
@@ -333,8 +346,8 @@ impl SearchHit {
         } = ext;
 
         Self {
-            query_idx: u32::try_from(query_idx).expect("query index exceeds u32"),
-            target_idx: u32::try_from(seed.target_idx()).expect("target index exceeds u32"),
+            query_idx: query_idx as u32,
+            target_idx: seed.target_idx() as u32,
             q_range,
             t_range: targets.map_target_range(seed.target_idx(), seed.strand(), t_range),
             strand: seed.strand(),
@@ -508,7 +521,7 @@ mod tests {
     //
     // Note on what is *not* tested: `-l -1` is **not** equivalent to a large fixed
     // window such as `-l 255`. Unlimited sizes each extension window to the query
-    // bases available on that side (capped at the `dp::MAX_EXT` = 256 buffer
+    // bases available on that side (capped at the `dp::MAX_EXT` = 256 window
     // ceiling), whereas a fixed `-l k` permits up to `k` of extension including
     // large target-side bulges. The two therefore diverge on real data, so there
     // is no fixed-window oracle to compare against. Instead we assert the
@@ -598,7 +611,7 @@ mod tests {
         );
     }
 
-    /// Rejection: a query longer than the 256-nt buffer ceiling (`dp::MAX_EXT`) is
+    /// Rejection: a query longer than the 256-nt window ceiling (`dp::MAX_EXT`) is
     /// refused up front rather than silently clamped — `-l -1` cannot honor
     /// "span the whole query" past the cap.
     #[test]
