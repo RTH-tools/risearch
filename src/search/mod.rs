@@ -113,7 +113,6 @@ impl HitSink for VecSink {
 }
 
 /// Run search, handing every query's hits to `sink` as they are produced.
-/// Returns the number of hits handed over.
 ///
 /// Parallelizes over queries: each rayon worker owns one query end-to-end —
 /// seed it against the shared target SA, extend, dedup — then hands the hits to
@@ -140,14 +139,14 @@ pub fn run_search(
     targets: &TargetRegistry,
     opts: &SearchConfig,
     sink: &dyn HitSink,
-) -> Result<usize> {
+) -> Result<()> {
     opts.validate()?;
 
     let queries = QueryRegistry::build(queries.to_vec(), &opts.seed)?;
     // Deliberately not flushed: an empty index leaves the destination
     // untouched, where a zero-hit run truncates it.
     if targets.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
 
     check_unlimited_fits(&queries, opts)?;
@@ -173,23 +172,17 @@ pub fn run_search(
         )?,
     };
     let engine = SeedingEngine::new(ctx.queries, ctx.targets);
-    let counts: Vec<usize> = (0..ctx.queries.len())
-        .into_par_iter()
-        .map_init(
-            || SearchWorker::new(ctx.opts, &ctx.model),
-            |worker, qi| -> Result<usize> {
-                let hits = worker.search_query(&ctx, &engine, qi)?;
-                let emitted = hits.len();
-                sink.consume(qi, hits)?;
-                Ok(emitted)
-            },
-        )
-        .collect::<Result<Vec<usize>>>()?;
+    (0..ctx.queries.len()).into_par_iter().try_for_each_init(
+        || SearchWorker::new(ctx.opts, &ctx.model),
+        |worker, qi| {
+            let hits = worker.search_query(&ctx, &engine, qi)?;
+            sink.consume(qi, hits)
+        },
+    )?;
     sink.flush()?;
 
-    let total = counts.iter().sum();
-    info!("Search complete: {} hits", total);
-    Ok(total)
+    info!("Search complete");
+    Ok(())
 }
 
 struct SearchContext<'a> {

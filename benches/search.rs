@@ -174,9 +174,9 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         "seed workload changed"
     );
     let setup_sink = VecSink::default();
-    let retained = pool
-        .install(|| run_search(&dataset.queries, &dataset.store, &hit_args, &setup_sink))
+    pool.install(|| run_search(&dataset.queries, &dataset.store, &hit_args, &setup_sink))
         .expect("run setup search");
+    let retained = setup_sink.into_hits().len();
     assert_eq!(retained, 110_721, "retained-hit workload changed");
 
     let case = "10q_x_2x50k";
@@ -200,17 +200,16 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
     group.bench_with_input(BenchmarkId::new("score_all_seeds", case), &case, |b, _| {
         b.iter(|| {
             let sink = VecSink::default();
-            let emitted = pool
-                .install(|| {
-                    run_search(
-                        black_box(&dataset.queries),
-                        black_box(&dataset.store),
-                        black_box(&score_args),
-                        &sink,
-                    )
-                })
-                .expect("score every seed");
-            black_box(emitted);
+            pool.install(|| {
+                run_search(
+                    black_box(&dataset.queries),
+                    black_box(&dataset.store),
+                    black_box(&score_args),
+                    &sink,
+                )
+            })
+            .expect("score every seed");
+            black_box(sink.into_hits());
         });
     });
 
@@ -219,17 +218,16 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
     group.bench_with_input(BenchmarkId::new("trace_hits", case), &case, |b, _| {
         b.iter(|| {
             let sink = VecSink::default();
-            let emitted = pool
-                .install(|| {
-                    run_search(
-                        black_box(&dataset.queries),
-                        black_box(&dataset.store),
-                        black_box(&hit_args),
-                        &sink,
-                    )
-                })
-                .expect("run traceback search");
-            black_box((emitted, sink.into_hits()));
+            pool.install(|| {
+                run_search(
+                    black_box(&dataset.queries),
+                    black_box(&dataset.store),
+                    black_box(&hit_args),
+                    &sink,
+                )
+            })
+            .expect("run traceback search");
+            black_box(sink.into_hits());
         });
     });
 
