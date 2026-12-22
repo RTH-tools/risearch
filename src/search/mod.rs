@@ -1,12 +1,9 @@
-//! Search module - finds miRNA-target interactions.
+//! Search driver for nucleic acid interaction discovery.
 //!
-//! Pipeline (parallel over queries; each query is processed end-to-end by one
-//! worker):
-//! 1) Build the query's own suffix array, traverse it against the shared target
-//!    SA to enumerate seeds
-//! 2) Extend each seed (DP) into a final hit
-//! 3) Collapse hits that share a final bounding box to the lowest-energy one
-//!    (unless `--no-dedup`), then hand the query's hits to a [`HitSink`]
+//! Queries run in parallel across rayon workers. Each worker seeds one query
+//! against the shared [`TargetRegistry`], extends each seed with DP, drops hits
+//! above `delta_g`, deduplicates overlapping bounding boxes (unless
+//! `no_dedup` is set), and passes the query's hits to a [`HitSink`].
 
 mod extension;
 #[cfg(test)]
@@ -14,42 +11,42 @@ mod metamorphic_tests;
 #[cfg(test)]
 mod test_support;
 
-use crate::error::{Error, Result};
-use log::info;
-use rayon::prelude::*;
 use std::cmp::Ordering;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Mutex;
+
+use log::{debug, info};
+use rayon::prelude::*;
 
 use self::extension::ExtensionEngine;
 use crate::alignment::{fingerprint_symbols, AlignColumn};
 use crate::config::{SearchConfig, MAX_EXTENSION};
 use crate::dp::MAX_EXT;
 use crate::dsm::ScoringModel;
+use crate::error::{Error, Result};
 use crate::index::store::TargetRegistry;
-use crate::registry::QueryRegistry;
-use crate::seed::SeedingEngine;
+use crate::seed::seed_query;
 use crate::seq::Sequence;
 use crate::types::{Energy, Strand};
 
-/// One accepted interaction: a span of a query paired against a span of a target.
+/// One accepted interaction between a query span and a target span.
 ///
-/// Ranges are 0-based and half-open; the text formats print them 1-based and
-/// inclusive. `target_range` always addresses the original FASTA sequence. Internally the
-/// search uses physical duplex views ordered 3'->5' alongside the 5'->3' query;
-/// that span is converted to FASTA coordinates once when the hit is assembled.
+/// Ranges are 0-based and half-open (text output prints them 1-based and
+/// inclusive). `target_range` addresses the original FASTA target sequence; the
+/// internal 3'->5' duplex coordinates are converted back to FASTA coordinates
+/// when the hit is built.
 ///
-/// Bases and names are not carried, only indices into the queries passed to
-/// [`run_search`] and into the target registry.
+/// `query_idx` and `target_idx` index into the `queries` slice passed to
+/// [`run_search`] and into [`TargetRegistry`].
 ///
-/// `alignment` is populated only under
-/// [`ExtendConfig::build_alignment`](crate::ExtendConfig).
+/// `alignment` is populated only when
+/// [`ExtendConfig::build_alignment`](crate::ExtendConfig) is enabled.
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     /// Position in the queries passed to [`run_search`].
     pub query_idx: u32,
-    /// Index into the target registry.
+    /// Position in the [`TargetRegistry`].
     pub target_idx: u32,
     /// Paired query span.
     pub query_range: Range<usize>,
@@ -59,41 +56,56 @@ pub struct SearchHit {
     pub strand: Strand,
     /// Free energy of the duplex.
     pub energy: Energy,
-    // Keep the variable-length traceback out of the densely stored hit. Compact
-    // registry indices offset the boxed slice's metadata, preserving a 64-byte
-    // SearchHit on 64-bit targets even when alignment building is disabled.
-    /// Resolved duplex columns; `None` unless traceback ran.
+    // Boxed slice keeps SearchHit at 64 bytes on 64-bit targets.
+    /// Resolved duplex columns, or `None` if traceback was disabled.
     pub alignment: Option<Box<[AlignColumn]>>,
 }
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<SearchHit>() == 64);
 
-/// Where a search's hits go.
+impl SearchHit {
+    /// Compare two candidates for the same bounding box.
+    ///
+    /// `Less` means `self` is retained, `Greater` means `other` is retained, and
+    /// `Equal` means they are indistinguishable under the deduplication policy.
+    /// Energy orders first; an exact tie is broken by the alignment fingerprint.
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.energy.cmp(&other.energy).then_with(|| {
+            match (self.alignment.as_deref(), other.alignment.as_deref()) {
+                (Some(a), Some(b)) => fingerprint_symbols(a).cmp(fingerprint_symbols(b)),
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+            }
+        })
+    }
+}
+
+/// Destination for hits produced by [`run_search`].
 ///
-/// The driver runs the seed -> extend -> dedup pipeline and hands each query's
-/// surviving hits to one of these; the destination (one text file, one file per
-/// query, Arrow columns) is entirely the implementor's business.
-///
-/// `consume` is called at most once per `query_idx`, from a rayon worker, in
-/// arbitrary order — hence `&self` plus interior mutability. Lock once per call,
-/// never per hit, and do any expensive conversion before taking the lock.
+/// [`run_search`] calls [`consume`](Self::consume) at most once per
+/// `query_idx`, from rayon worker threads in arbitrary order, so
+/// implementations use interior mutability through `&self`. Do formatting or
+/// conversion before locking, and lock once per call.
 pub trait HitSink: Sync {
-    /// Take one query's surviving hits.
+    /// Receive all surviving hits for one query.
     fn consume(&self, query_idx: usize, hits: Vec<SearchHit>) -> Result<()>;
 
-    /// Finalize the destination. The driver calls this once every query has been
-    /// consumed and the search succeeded — including when no hits arrived at all,
-    /// which is what lets a zero-hit run truncate a stale output file. A run with
-    /// nothing to search (empty target or query set) returns without consuming or
-    /// flushing anything.
+    /// Finalize the sink after every query succeeds.
+    ///
+    /// Called even when zero hits were produced, so file-backed sinks can
+    /// create or truncate an empty output. Not called if validation or search
+    /// fails.
     fn flush(&self) -> Result<()> {
         Ok(())
     }
 }
 
-/// Collects every hit into one `Vec`. Peak RAM scales with the hit count, so
-/// prefer a sink that writes through for large searches.
+/// Collects all hits into a single `Vec`.
+///
+/// Memory grows with the total hit count; use a streaming [`HitSink`] for
+/// large searches.
 #[derive(Default)]
 pub struct VecSink(Mutex<Vec<SearchHit>>);
 
@@ -111,27 +123,21 @@ impl HitSink for VecSink {
     }
 }
 
-/// Run search, handing every query's hits to `sink` as they are produced.
+/// Search `queries` against `targets`, streaming each query's hits to `sink`.
 ///
-/// Parallelizes over queries: each rayon worker owns one query end-to-end —
-/// seed it against the shared target SA, extend, dedup — then hands the hits to
-/// the sink. It keeps its dedup table, sized for its largest query so far, until
-/// its rayon job ends. Peak RAM is therefore bounded by the concurrent workers'
-/// per-query state and dedup tables plus whatever the sink retains, not by the
-/// total hit count.
+/// Queries run in parallel on the active rayon thread pool. Each worker reuses
+/// its extension buffers and deduplication table across queries, so working
+/// memory scales with active workers and whatever `sink` retains.
 ///
-/// Queries arrive at the sink in completion order. Callers needing a fixed
+/// Queries reach `sink` in completion order, so output order is not guaranteed
+/// across runs. The set of hits is deterministic; callers that need a fixed
 /// order must sort.
 ///
-/// `queries` are `(name, sequence)` records, e.g. from
-/// [`read_sequences`](crate::fastx::read_sequences), which guarantees what is
-/// required here: at least one record, and every sequence non-empty. They are
-/// prepared against `opts.seed` here, and duplicate names are rejected. The `query_idx` a sink
-/// receives, like [`SearchHit::query_idx`], is a position in `queries`.
-///
-/// The config is validated before any query runs, so a sink that defers touching
-/// its destination until first use will not have disturbed it if this returns an
-/// error.
+/// `queries` must contain at least one `(id, sequence)` record with unique IDs
+/// and non-empty sequences. Validation errors leave `sink` untouched.
+/// Once workers start, an error can leave partial results in `sink`.
+/// `query_idx` passed to [`HitSink::consume`] and stored in
+/// [`SearchHit::query_idx`] is the position in `queries`.
 pub fn run_search(
     queries: &[(String, Sequence)],
     targets: &TargetRegistry,
@@ -139,42 +145,40 @@ pub fn run_search(
     sink: &dyn HitSink,
 ) -> Result<()> {
     opts.validate()?;
-
-    let queries = QueryRegistry::build(queries.to_vec(), &opts.seed)?;
-    // Deliberately not flushed: an empty index leaves the destination
-    // untouched, where a zero-hit run truncates it.
+    validate_queries(queries, opts)?;
     if targets.is_empty() {
         return Ok(());
     }
-
-    check_unlimited_fits(&queries, opts)?;
-    // `SearchHit` packs both record indices as `u32`.
-    if queries.len().max(targets.len()) > u32::MAX as usize {
+    if targets.len() > u32::MAX as usize {
         return Err(Error::Input(format!(
-            "{} queries and {} targets; at most {} of each are supported",
-            queries.len(),
+            "{} targets; at most {} are supported",
             targets.len(),
             u32::MAX
         )));
     }
-    log_search_banner(&queries, targets, opts);
+    let model = ScoringModel::load(
+        &opts.score.dsm_id,
+        opts.score.temperature,
+        opts.score.penalty,
+    )?;
 
-    let ctx = SearchContext {
-        queries: &queries,
-        targets,
-        opts,
-        model: ScoringModel::load(
-            &opts.score.dsm_id,
-            opts.score.temperature,
-            opts.score.penalty,
-        )?,
-    };
-    let engine = SeedingEngine::new(ctx.queries, ctx.targets);
-    (0..ctx.queries.len()).into_par_iter().try_for_each_init(
-        || SearchWorker::new(ctx.opts, &ctx.model),
-        |worker, qi| {
-            let hits = worker.search_query(&ctx, &engine, qi)?;
-            sink.consume(qi, hits)
+    info!(
+        "Starting search: {} queries x {} targets",
+        queries.len(),
+        targets.len(),
+    );
+    debug!("Search config: {opts:?}");
+
+    queries.par_iter().enumerate().try_for_each_init(
+        || SearchWorker::new(opts, &model),
+        |worker, (query_idx, (id, query))| {
+            let hits = worker
+                .search(query_idx, query, targets)
+                .map_err(|err| match err {
+                    Error::Index(msg) => Error::Index(format!("query '{id}': {msg}")),
+                    other => other,
+                })?;
+            sink.consume(query_idx, hits)
         },
     )?;
     sink.flush()?;
@@ -183,89 +187,81 @@ pub fn run_search(
     Ok(())
 }
 
-struct SearchContext<'a> {
-    queries: &'a QueryRegistry,
-    targets: &'a TargetRegistry,
-    opts: &'a SearchConfig,
-    model: ScoringModel,
-}
-
-/// Unlimited extension (`-l -1`) promises to span the whole query, but a DP
-/// window is limited to MAX_EXT per side. Refuse rather than silently clamp: a
-/// query longer than the cap cannot be served as requested. (Mirrors clap
-/// rejecting an explicit `-l > MAX_EXTENSION`.)
-fn check_unlimited_fits(queries: &QueryRegistry, opts: &SearchConfig) -> Result<()> {
-    if !opts.extend.is_unlimited() {
-        return Ok(());
+/// Validate query count, uniqueness, length limits, and seed intervals up front.
+fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Result<()> {
+    if queries.is_empty() {
+        return Err(Error::Input("No query sequences provided".into()));
     }
-    for q in queries.iter() {
-        let n = q.sequence().len();
-        if n > MAX_EXT {
-            return Err(Error::Config(format!(
-                "query '{}' is {n} nt; `-l -1` cannot extend across it ({MAX_EXT} nt cap). \
-                 Pass an explicit `-l <={MAX_EXTENSION}` to accept the cap, or shorten the query.",
-                q.name()
+    if queries.len() > u32::MAX as usize {
+        return Err(Error::Input(format!(
+            "{} queries; at most {} are supported",
+            queries.len(),
+            u32::MAX
+        )));
+    }
+
+    let unlimited = opts.extend.is_unlimited();
+    let mut seen = HashSet::with_capacity(queries.len());
+    for (id, seq) in queries {
+        if !seen.insert(id.as_str()) {
+            return Err(Error::Input(format!(
+                "Duplicate query id '{id}' across inputs"
             )));
         }
+        if seq.is_empty() {
+            return Err(Error::Input(format!("Query '{id}' has an empty sequence")));
+        }
+        if unlimited && seq.len() > MAX_EXT {
+            return Err(Error::Config(format!(
+                "query '{id}' is {} nt; unlimited extension cannot extend across it ({MAX_EXT} nt cap). \
+                 Set max_extension <= {MAX_EXTENSION} to accept the cap, or shorten the query.",
+                seq.len()
+            )));
+        }
+        opts.seed
+            .resolve(seq.len())
+            .map_err(|err| Error::Config(format!("Invalid seed spec for query '{id}': {err}")))?;
     }
     Ok(())
 }
 
-fn log_search_banner(queries: &QueryRegistry, targets: &TargetRegistry, opts: &SearchConfig) {
-    let max_ext = if opts.extend.is_unlimited() {
-        format!("unlimited(<={MAX_EXT})")
-    } else {
-        opts.extend.max_extension.to_string()
-    };
-    info!(
-        "Starting search: {} queries x {} targets, seed_length={:?}, max_ext={}, delta_g={}",
-        queries.len(),
-        targets.len(),
-        opts.seed.seed_length,
-        max_ext,
-        opts.filter.delta_g
-    );
-}
-
-/// What one rayon job reuses from query to query.
-struct SearchWorker {
+/// Per-thread reusable extension and deduplication state.
+struct SearchWorker<'a> {
+    opts: &'a SearchConfig,
     extension: ExtensionEngine,
     dedup: HashMap<(u32, Strand, Range<usize>, Range<usize>), usize>,
 }
 
-impl SearchWorker {
-    fn new(opts: &SearchConfig, model: &ScoringModel) -> Self {
+impl<'a> SearchWorker<'a> {
+    fn new(opts: &'a SearchConfig, model: &ScoringModel) -> Self {
         Self {
+            opts,
             extension: ExtensionEngine::new(opts.extend.max_window(), model),
             dedup: HashMap::new(),
         }
     }
 
-    /// Seed one query, extend and score every seed, and collapse the survivors.
-    fn search_query(
+    /// Seed, extend, filter, and optionally deduplicate hits for one query.
+    fn search(
         &mut self,
-        ctx: &SearchContext<'_>,
-        engine: &SeedingEngine<'_>,
         query_idx: usize,
+        query: &Sequence,
+        targets: &TargetRegistry,
     ) -> Result<Vec<SearchHit>> {
-        let opts = ctx.opts;
-        let query = ctx.queries[query_idx].sequence();
-
-        // Loop-invariant: rebuilding it per seed re-enters the rkyv root twice.
-        let targets = ctx.targets.view();
+        let opts = self.opts;
+        let view = targets.view();
         let mut hits = Vec::new();
         self.dedup.clear();
 
-        engine.seed_query(query_idx, &opts.seed, |seed| {
+        seed_query(query, targets, &opts.seed, |seed| {
             let (target_idx, strand) = (seed.target_idx(), seed.strand());
-            let target = targets.target(target_idx, strand);
+            let target = view.target(target_idx, strand);
             let ext = self.extension.extend_seed(query, target, &seed);
             if ext.energy > opts.filter.delta_g {
                 return;
             }
 
-            let target_range =
-                targets.map_target_range(target_idx, strand, ext.target_range.clone());
+            let target_range = view.map_target_range(target_idx, strand, ext.target_range.clone());
             let mut make_hit = || {
                 let alignment = opts
                     .extend
@@ -317,31 +313,12 @@ impl SearchWorker {
     }
 }
 
-impl SearchHit {
-    /// Compare two candidates for the same bounding box.
-    ///
-    /// `Less` means `self` is retained, `Greater` means `other` is retained, and
-    /// `Equal` means they are indistinguishable under the deduplication policy.
-    /// Energy orders first; an exact tie is broken by the alignment fingerprint.
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.energy.cmp(&other.energy).then_with(|| {
-            match (self.alignment.as_deref(), other.alignment.as_deref()) {
-                (Some(a), Some(b)) => fingerprint_symbols(a).cmp(fingerprint_symbols(b)),
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::test_support::{
         agreement_config, collision_config, config, records, search, QUERIES, TARGETS,
     };
     use super::*;
-    use crate::index::store::TargetRegistry;
     use crate::types::{Base, DsmId};
     use rstest::rstest;
 
@@ -417,6 +394,39 @@ mod tests {
         assert_eq!(spy.flushes.into_inner().unwrap(), 0);
     }
 
+    #[test]
+    fn run_search_rejects_empty_queries() {
+        let err = search(&[], &TARGETS, &SearchConfig::default()).unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "{err}");
+    }
+
+    #[test]
+    fn run_search_rejects_empty_query_sequence() {
+        let queries = records(&[("q1", "")]);
+        let err = search(&queries, &TARGETS, &SearchConfig::default()).unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "{err}");
+    }
+
+    #[test]
+    fn run_search_rejects_duplicate_query_ids() {
+        let queries = records(&[("q1", "ACGUACGU"), ("q1", "UUUUAAAA")]);
+        let err = search(&queries, &TARGETS, &SearchConfig::default()).unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "{err}");
+        assert!(err.to_string().contains("Duplicate"), "{err}");
+    }
+
+    #[test]
+    fn run_search_rejects_seed_interval_outside_query() {
+        let queries = records(&[("q1", "ACGUA")]);
+        let cfg = config(|c| {
+            c.seed.seed_start = Some(2);
+            c.seed.seed_end = Some(10);
+            c.seed.seed_length = Some(2);
+        });
+        let err = search(&queries, &TARGETS, &cfg).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+    }
+
     /// The fields dedup collapses on, within one query.
     fn hit_box(hit: &SearchHit) -> (u32, u32, Strand, usize, usize, usize, usize) {
         (
@@ -438,7 +448,6 @@ mod tests {
         #[values(SearchConfig::default, agreement_config, collision_config)]
         preset: fn() -> SearchConfig,
     ) {
-        use std::collections::HashMap;
         let config = preset();
         let mut nodedup = config.clone();
         nodedup.filter.no_dedup = true;
@@ -490,38 +499,20 @@ mod tests {
         );
     }
 
-    // Unlimited seed extension (`-l -1`).
-    //
-    // risearch2 (C) cannot serve as an oracle: it clamps `-l` with
-    // `MAX(0, atoi(optarg))`, so `-l -1` silently becomes `0` (seed-only). The
-    // unlimited window is a risearch3-only feature, so these tests use risearch3
-    // itself as the oracle via metamorphic relations.
-    //
-    // Note on what is *not* tested: `-l -1` is **not** equivalent to a large fixed
-    // window such as `-l 255`. Unlimited sizes each extension window to the query
-    // bases available on that side (capped at the `dp::MAX_EXT` = 256 window
-    // ceiling), whereas a fixed `-l k` permits up to `k` of extension including
-    // large target-side bulges. The two therefore diverge on real data, so there
-    // is no fixed-window oracle to compare against. Instead we assert the
-    // feature's actual guarantees: reach and rejection.
-    //
-    // Extension only does work when the optimal duplex extends past the exact
-    // seed, so the reach test breaks exact complementarity with a single mismatch
-    // near the 3' end: the seeder stops there, and only DP extension can bridge it.
-
-    fn complement(base: char) -> char {
-        char::from(
-            Base::try_from(base)
-                .unwrap()
-                .complement()
-                .to_byte()
-                .to_ascii_uppercase(),
-        )
-    }
+    // Unlimited extension (`-l -1`) sizes each side to the available query
+    // bases up to `dp::MAX_EXT` rather than using a fixed target-side window.
+    // These tests verify that it bridges a mismatch near the 3' end and rejects
+    // queries longer than `MAX_EXT`.
 
     /// Reverse complement, so `revcomp(q)` forms a full antiparallel duplex with `q`.
     fn revcomp(seq: &str) -> String {
-        seq.chars().rev().map(complement).collect()
+        seq.bytes()
+            .rev()
+            .map(|b| {
+                let base = Base::from_ascii(b).unwrap();
+                char::from(base.complement().to_byte().to_ascii_uppercase())
+            })
+            .collect()
     }
 
     /// Deterministic pseudo-random RNA (LCG), for inputs too long to write by hand.
@@ -542,8 +533,7 @@ mod tests {
             .collect()
     }
 
-    /// Reach: extension crosses a mismatch the exact-match seeder cannot, reaching
-    /// the query 3' end — something seed-only (`-l 0`) never does.
+    /// Unlimited extension bridges a mismatch near the 3' end that seed-only (`-l 0`) stops before.
     #[test]
     fn unlimited_extends_past_the_exact_seed_to_the_query_end() {
         // Perfect 30-nt duplex, then one base near the 3' end mutated to break exact
@@ -589,9 +579,7 @@ mod tests {
         );
     }
 
-    /// Rejection: a query longer than the 256-nt window ceiling (`dp::MAX_EXT`) is
-    /// refused up front rather than silently clamped — `-l -1` cannot honor
-    /// "span the whole query" past the cap.
+    /// Queries longer than `MAX_EXT` are rejected up front under `-l -1`.
     #[test]
     fn unlimited_rejects_a_query_longer_than_the_ceiling() {
         const N: usize = MAX_EXT + 1;
@@ -600,7 +588,7 @@ mod tests {
         let target = revcomp(&query);
 
         let err = search_pair(&query, &target, &config(|c| c.extend.max_extension = -1))
-            .expect_err("`-l -1` must reject a query longer than the 256-nt cap");
+            .expect_err("`-l -1` must reject a query longer than MAX_EXT");
 
         assert!(
             err.to_string().contains("cannot extend across it"),
@@ -608,8 +596,7 @@ mod tests {
         );
     }
 
-    /// The ceiling is inclusive: a query of exactly `MAX_EXT` is still servable,
-    /// so the rejection must not fire one nucleotide early.
+    /// Queries of length `MAX_EXT` are accepted under `-l -1`.
     #[test]
     fn unlimited_accepts_a_query_of_exactly_the_ceiling() {
         let query = pseudo_random_rna(MAX_EXT, 0x5151_2323);
@@ -618,8 +605,6 @@ mod tests {
         search_pair(&query, &target, &config(|c| c.extend.max_extension = -1))
             .expect("a query of exactly MAX_EXT must be accepted");
     }
-
-    // ── Coordinate conversion: oracle + planted duplexes ─────────────────
 
     /// Search one raw query against one raw target.
     fn search_pair(
@@ -722,12 +707,14 @@ mod tests {
                 config.filter.delta_g = Energy(threshold);
                 let mut planted: Vec<_> = target.iter().map(|&b| alphabet[b]).collect();
                 let site = offset % (planted.len() - length + 1);
-                let complement = |b| Base::try_from(char::from(b)).unwrap().complement().to_byte().to_ascii_uppercase();
-                let mut duplex: Vec<_> = q[start..start + length].iter().copied().map(complement).collect();
-                // Forward FASTA is reverse(physical); reverse FASTA is complement(physical).
-                if reverse { duplex.iter_mut().for_each(|b| *b = complement(*b)); }
-                else { duplex.reverse(); }
-                planted[site..site+length].copy_from_slice(&duplex);
+                let slice = &q[start..start + length];
+                // Forward FASTA is revcomp(query); reverse FASTA is query itself.
+                let duplex = if reverse {
+                    slice.to_vec()
+                } else {
+                    revcomp(std::str::from_utf8(slice).unwrap()).into_bytes()
+                };
+                planted[site..site + length].copy_from_slice(&duplex);
 
                 // No-panic: three non-planted variants must survive every config.
                 for (qcase, tcase) in [

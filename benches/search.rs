@@ -10,9 +10,8 @@ use std::hint::black_box;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rayon::ThreadPoolBuilder;
 use risearch::config::{ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, SeedConfig};
-use risearch::registry::QueryRegistry;
 use risearch::search::run_search;
-use risearch::seed::SeedingEngine;
+use risearch::seed::seed_query;
 use risearch::seq::Sequence;
 use risearch::types::{Base, DsmId, Strand};
 use risearch::Energy;
@@ -48,7 +47,7 @@ impl SimpleLcg {
 
 struct ProductionSearchDataset {
     queries: Vec<(String, Sequence)>,
-    store: TargetRegistry,
+    targets: TargetRegistry,
 }
 
 fn generate_sequence(len: usize, seed: u64) -> Sequence {
@@ -97,7 +96,10 @@ fn build_production_dataset(
         .collect();
     let store = TargetRegistry::build(named_targets, None).expect("build target index");
 
-    ProductionSearchDataset { queries, store }
+    ProductionSearchDataset {
+        queries,
+        targets: store,
+    }
 }
 
 fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
@@ -121,19 +123,17 @@ fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
 }
 
 fn seed_counts(
-    queries: &QueryRegistry,
-    store: &TargetRegistry,
+    queries: &[(String, Sequence)],
+    targets: &TargetRegistry,
     config: &SeedConfig,
 ) -> (usize, usize) {
-    let engine = SeedingEngine::new(queries, store);
     let (mut forward, mut reverse) = (0, 0);
-    for query_idx in 0..queries.len() {
-        engine
-            .seed_query(query_idx, config, |hit| match hit.strand() {
-                Strand::Forward => forward += 1,
-                Strand::Reverse => reverse += 1,
-            })
-            .expect("stream seeds");
+    for (_, seq) in queries {
+        seed_query(seq, targets, config, |hit| match hit.strand() {
+            Strand::Forward => forward += 1,
+            Strand::Reverse => reverse += 1,
+        })
+        .expect("stream seeds");
     }
     (forward, reverse)
 }
@@ -153,8 +153,6 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         min_suffix_matches: 2,
     };
     let dataset = build_production_dataset(10, 22, 50_000);
-    let prepared =
-        QueryRegistry::build(dataset.queries.clone(), &seed_config).expect("prepare queries");
     let mut score_args = make_search_config(&seed_config);
     score_args.seed.no_max_prune = true;
     score_args.filter.no_dedup = true;
@@ -166,7 +164,8 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         .build()
         .expect("single-thread benchmark pool");
 
-    let (forward, reverse) = pool.install(|| seed_counts(&prepared, &dataset.store, &seed_config));
+    let (forward, reverse) =
+        pool.install(|| seed_counts(&dataset.queries, &dataset.targets, &seed_config));
     let seed_total = forward + reverse;
     assert_eq!(
         (seed_total, forward, reverse),
@@ -174,7 +173,7 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         "seed workload changed"
     );
     let setup_sink = VecSink::default();
-    pool.install(|| run_search(&dataset.queries, &dataset.store, &hit_args, &setup_sink))
+    pool.install(|| run_search(&dataset.queries, &dataset.targets, &hit_args, &setup_sink))
         .expect("run setup search");
     let retained = setup_sink.into_hits().len();
     assert_eq!(retained, 110_721, "retained-hit workload changed");
@@ -186,8 +185,8 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         b.iter(|| {
             let counts = pool.install(|| {
                 seed_counts(
-                    black_box(&prepared),
-                    black_box(&dataset.store),
+                    black_box(&dataset.queries),
+                    black_box(&dataset.targets),
                     black_box(&seed_config),
                 )
             });
@@ -203,7 +202,7 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
             pool.install(|| {
                 run_search(
                     black_box(&dataset.queries),
-                    black_box(&dataset.store),
+                    black_box(&dataset.targets),
                     black_box(&score_args),
                     &sink,
                 )
@@ -221,7 +220,7 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
             pool.install(|| {
                 run_search(
                     black_box(&dataset.queries),
-                    black_box(&dataset.store),
+                    black_box(&dataset.targets),
                     black_box(&hit_args),
                     &sink,
                 )

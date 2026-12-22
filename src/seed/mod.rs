@@ -1,14 +1,18 @@
-mod engine;
 mod parallel_sa;
 
 #[cfg(test)]
 pub(crate) mod reference_tests;
 
-pub use engine::SeedingEngine;
-
 use std::ops::Range;
 
+use crate::config::SeedConfig;
+use crate::error::{Error, Result};
+use crate::index::sa::SuffixIndex;
+use crate::index::store::TargetRegistry;
+use crate::seq::Sequence;
 use crate::types::{Base, Strand};
+
+use parallel_sa::traverse;
 
 /// A candidate seed match found during suffix array search.
 ///
@@ -61,13 +65,6 @@ impl SeedHit {
         self.target_start..self.target_start + self.len
     }
 
-    /// Shared length of the query and target ranges.
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn seed_len(&self) -> usize {
-        self.len
-    }
-
     /// Strand used to select the physical target view containing the match.
     #[inline]
     pub fn strand(&self) -> Strand {
@@ -106,5 +103,120 @@ impl SeedHit {
         }
 
         true
+    }
+}
+
+/// Stream the seeds selected for extension for one query.
+pub fn seed_query<F: FnMut(SeedHit)>(
+    query: &Sequence,
+    targets: &TargetRegistry,
+    config: &SeedConfig,
+    mut on_seed: F,
+) -> Result<()> {
+    let (seed_interval, min_seed_len) = config.resolve(query.len())?;
+    let seed = &query[seed_interval.clone()];
+    let prepared_query = SuffixIndex::build_for_seed(seed, min_seed_len)
+        .map_err(|err| Error::Index(format!("building query suffix array: {err}")))?;
+    let query_suffixes = prepared_query.view();
+    let tview = targets.view();
+
+    let mut emit = |m: parallel_sa::SeedMatch| {
+        // Query SA positions are relative to the seed interval.
+        for &query_sa_pos in query_suffixes.suffix_positions(m.query_interval.clone()) {
+            let query_start = seed_interval.start + query_sa_pos as usize;
+
+            for &target_sa_pos in tview.suffixes().suffix_positions(m.target_interval.clone()) {
+                let Some((target_idx, strand, target_start)) =
+                    tview.map_seed_pos(target_sa_pos as usize, m.seed_len)
+                else {
+                    continue;
+                };
+
+                let hit = SeedHit::new(query_start, target_idx, target_start, m.seed_len, strand);
+                if config.no_max_prune
+                    || hit.is_maximal(
+                        query,
+                        tview.target(target_idx, strand),
+                        &seed_interval,
+                        config.seed_wobble,
+                    )
+                {
+                    on_seed(hit);
+                }
+            }
+        }
+    };
+    traverse(
+        query_suffixes,
+        tview.suffixes(),
+        min_seed_len,
+        seed.len(),
+        config,
+        &mut emit,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fastx::read_sequences_from;
+
+    use super::*;
+
+    fn build_targets(fasta: &str) -> TargetRegistry {
+        TargetRegistry::build(
+            read_sequences_from(fasta.as_bytes(), "inline").unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn collect(fasta: &str, targets: &TargetRegistry, config: &SeedConfig) -> Vec<SeedHit> {
+        let queries = read_sequences_from(fasta.as_bytes(), "inline").unwrap();
+        let mut hits = Vec::new();
+        seed_query(&queries[0].1, targets, config, |h| hits.push(h)).unwrap();
+        hits
+    }
+
+    #[test]
+    fn seed_query_maps_seed_interval_back_to_full_query_coordinates() {
+        let config = SeedConfig {
+            seed_start: Some(3),
+            seed_end: Some(4),
+            seed_length: Some(2),
+            seed_wobble: false,
+            no_max_prune: true,
+            ..Default::default()
+        };
+        let targets = build_targets(">t1\nGU\n");
+
+        let seeds = collect(">q1\nGGAC\n", &targets, &config);
+        assert_eq!(seeds.len(), 1);
+
+        let seed = &seeds[0];
+        assert_eq!(seed.query_range(), 2..4);
+        assert_eq!(seed.target_idx(), 0);
+        assert_eq!(seed.target_range(), 0..2);
+        assert_eq!(seed.strand(), Strand::Forward);
+    }
+
+    #[test]
+    fn seed_query_preserves_same_block_coordinates_on_both_strands() {
+        let config = SeedConfig {
+            seed_length: Some(2),
+            seed_wobble: false,
+            no_max_prune: true,
+            ..Default::default()
+        };
+        let targets = build_targets(">t1\nAACGU\n");
+
+        let seeds = collect(">q1\nCG\n", &targets, &config);
+        assert_eq!(seeds.len(), 2);
+        assert!(seeds
+            .iter()
+            .any(|seed| seed.strand() == Strand::Forward && seed.target_range() == (1..3)));
+        assert!(seeds
+            .iter()
+            .any(|seed| seed.strand() == Strand::Reverse && seed.target_range() == (2..4)));
     }
 }

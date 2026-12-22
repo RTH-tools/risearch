@@ -8,8 +8,6 @@
 
 use std::ops::Range;
 
-use crate::fastx::read_sequences_from;
-use crate::registry::QueryRegistry;
 use crate::{Base, SeedConfig, Sequence, Strand, TargetRegistry};
 
 /// Arrange a normalized FASTA target in physical duplex-column order.
@@ -131,17 +129,7 @@ fn assert_seeds_match_enumeration(
     query_interval: Option<Range<usize>>,
     config: &SeedConfig,
 ) {
-    let fasta = queries
-        .iter()
-        .enumerate()
-        .map(|(i, q)| format!(">q{i}\n{q}\n"))
-        .collect::<String>();
-    let queries_registry = QueryRegistry::build(
-        read_sequences_from(fasta.as_bytes(), "inline").unwrap(),
-        config,
-    )
-    .unwrap();
-    let targets_registry = TargetRegistry::build(
+    let targets_index = TargetRegistry::build(
         targets
             .iter()
             .enumerate()
@@ -154,8 +142,7 @@ fn assert_seeds_match_enumeration(
         None,
     )
     .unwrap();
-    let engine = super::SeedingEngine::new(&queries_registry, &targets_registry);
-    for (query_index, query) in queries.iter().enumerate() {
+    for query in queries {
         let query_bases = Sequence::try_from(query.as_bytes()).unwrap();
         let bounds = query_interval.clone().unwrap_or(0..query_bases.len());
         // The public default is six bases, clamped only for shorter queries.
@@ -193,17 +180,16 @@ fn assert_seeds_match_enumeration(
             }
         }
         let mut actual = Vec::new();
-        engine
-            .seed_query(query_index, config, |s| {
-                actual.push((
-                    s.target_idx(),
-                    char::from(s.strand()),
-                    s.query_range().start,
-                    s.target_range().start,
-                    s.seed_len(),
-                ));
-            })
-            .unwrap();
+        super::seed_query(&query_bases, &targets_index, config, |s| {
+            actual.push((
+                s.target_idx(),
+                char::from(s.strand()),
+                s.query_range().start,
+                s.target_range().start,
+                s.len,
+            ));
+        })
+        .unwrap();
         expected.sort_unstable();
         actual.sort_unstable();
         assert_eq!(

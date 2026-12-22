@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::config::SeedConfig;
 use crate::index::sa::SuffixIndexView;
 use crate::types::{Base, SYMBOL_COUNT};
 
@@ -21,17 +22,12 @@ pub(super) struct SeedMatch {
     pub seed_len: usize,
 }
 
-// Cohesive traversal parameters: query/target views plus the seed-length and
-// mismatch bounds that drive the SA descent; grouping would only obscure them.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn traverse<const WOBBLE: bool, F: FnMut(SeedMatch)>(
+pub(super) fn traverse<F: FnMut(SeedMatch)>(
     query: SuffixIndexView<'_>,
     target: SuffixIndexView<'_>,
     min_len: usize,
     max_len: usize,
-    max_mm: usize,
-    min_prefix: usize,
-    min_suffix: usize,
+    config: &SeedConfig,
     on_match: &mut F,
 ) {
     if min_len > max_len || query.is_empty() || target.is_empty() {
@@ -43,15 +39,19 @@ pub(super) fn traverse<const WOBBLE: bool, F: FnMut(SeedMatch)>(
         target,
         min_len,
         max_len,
-        max_mm,
-        min_prefix,
-        min_suffix,
+        max_mm: config.max_mismatches,
+        min_prefix: config.min_prefix_matches,
+        min_suffix: config.min_suffix_matches,
         on_match,
     };
     let q_range = 0..traverser.query.len();
     let t_range = 0..traverser.target.len();
 
-    traverser.recurse::<WOBBLE>(&q_range, &t_range, 0, 0, 0);
+    if config.seed_wobble {
+        traverser.recurse::<true>(&q_range, &t_range, 0, 0, 0);
+    } else {
+        traverser.recurse::<false>(&q_range, &t_range, 0, 0, 0);
+    }
 }
 
 struct ParallelSaTraverser<'a, F: FnMut(SeedMatch)> {
@@ -334,7 +334,6 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::SeedConfig;
     use crate::index::sa::SuffixIndex;
     use crate::seq::Sequence;
     use crate::types::Base;
@@ -423,14 +422,15 @@ mod tests {
         // interval in which one suffix has just reached the terminal sentinel.
         assert_eq!(query_suffixes.sequence().len(), len + 1);
         assert_eq!(query_suffixes.len(), len);
-        traverse::<false, _>(
+        traverse(
             query_suffixes,
             target_suffixes,
             len,
             len + 1,
-            0,
-            1,
-            0,
+            &SeedConfig {
+                min_suffix_matches: 0,
+                ..Default::default()
+            },
             &mut |seed| emitted_lengths.push(seed.seed_len),
         );
 

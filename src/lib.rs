@@ -66,8 +66,6 @@ pub mod error;
 pub mod fastx;
 pub(crate) mod index;
 pub mod output;
-#[doc(hidden)]
-pub mod registry;
 pub mod search;
 #[doc(hidden)]
 pub mod seed;

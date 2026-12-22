@@ -6,8 +6,7 @@ use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use risearch::config::SeedConfig;
-use risearch::registry::QueryRegistry;
-use risearch::seed::{SeedHit, SeedingEngine};
+use risearch::seed::{seed_query, SeedHit};
 use risearch::seq::Sequence;
 use risearch::types::Base;
 use risearch::TargetRegistry;
@@ -40,8 +39,8 @@ impl SimpleLcg {
 }
 
 struct ProductionSeedDataset {
-    queries: QueryRegistry,
-    store: TargetRegistry,
+    queries: Vec<Sequence>,
+    targets: TargetRegistry,
 }
 
 fn generate_sequence(len: usize, seed: u64) -> Sequence {
@@ -54,27 +53,32 @@ fn build_production_dataset(
     query_count: usize,
     query_len: usize,
     target_len: usize,
-    seed_config: &SeedConfig,
 ) -> ProductionSeedDataset {
     let queries = (0..query_count)
-        .map(|i| {
-            (
-                format!("q{i}"),
-                generate_sequence(query_len, 1_000 + i as u64),
-            )
-        })
+        .map(|i| generate_sequence(query_len, 1_000 + i as u64))
         .collect();
     let targets = [generate_sequence(target_len, 9_999)];
 
-    let queries = QueryRegistry::build(queries, seed_config).expect("query registry");
     let named_targets = targets
         .iter()
         .enumerate()
         .map(|(idx, seq)| (format!("t{idx}"), seq.clone()))
         .collect();
-    let store = TargetRegistry::build(named_targets, None).expect("build target index");
+    let targets = TargetRegistry::build(named_targets, None).expect("build target index");
 
-    ProductionSeedDataset { queries, store }
+    ProductionSeedDataset { queries, targets }
+}
+
+fn run_seeding(dataset: &ProductionSeedDataset, config: &SeedConfig) -> Vec<(usize, Vec<SeedHit>)> {
+    let mut groups = Vec::new();
+    for (qi, seq) in dataset.queries.iter().enumerate() {
+        let mut seeds = Vec::new();
+        seed_query(seq, &dataset.targets, config, |seed| seeds.push(seed)).unwrap();
+        if !seeds.is_empty() {
+            groups.push((qi, seeds));
+        }
+    }
+    groups
 }
 
 fn seed_count(groups: &[(usize, Vec<SeedHit>)]) -> usize {
@@ -113,16 +117,13 @@ fn bench_seed_exact(c: &mut Criterion) {
 
     // Isolate exact seeding cost as target corpus size grows.
     for target_len in [1_000, 10_000, 100_000] {
-        let dataset = build_production_dataset(1, 22, target_len, &seed_config);
+        let dataset = build_production_dataset(1, 22, target_len);
         group.bench_with_input(
             BenchmarkId::from_parameter(target_len),
             &target_len,
             |b, _| {
                 b.iter(|| {
-                    let seeds =
-                        SeedingEngine::new(black_box(&dataset.queries), black_box(&dataset.store))
-                            .run(black_box(&seed_config))
-                            .unwrap();
+                    let seeds = run_seeding(black_box(&dataset), black_box(&seed_config));
                     black_box(seed_count(&seeds));
                 });
             },
@@ -138,14 +139,11 @@ fn bench_seed_mismatch(c: &mut Criterion) {
     // Measure how allowing more mismatches changes seed enumeration cost.
     for max_mm in [1, 2, 3, 4, 5] {
         let seed_config = mismatch_seed_config(7, max_mm, 2, 2, false);
-        let dataset = build_production_dataset(1, 22, 10_000, &seed_config);
+        let dataset = build_production_dataset(1, 22, 10_000);
 
         group.bench_with_input(BenchmarkId::from_parameter(max_mm), &max_mm, |b, _| {
             b.iter(|| {
-                let seeds =
-                    SeedingEngine::new(black_box(&dataset.queries), black_box(&dataset.store))
-                        .run(black_box(&seed_config))
-                        .unwrap();
+                let seeds = run_seeding(black_box(&dataset), black_box(&seed_config));
                 black_box(seed_count(&seeds));
             });
         });
@@ -162,14 +160,11 @@ fn bench_seed_prod_shaped_mismatch(c: &mut Criterion) {
     // against one large target corpus with wobble-enabled mismatch seeding.
     for max_mm in [1, 2, 3, 4, 5] {
         let seed_config = mismatch_seed_config(7, max_mm, 2, 2, true);
-        let dataset = build_production_dataset(10, 22, 100_000, &seed_config);
+        let dataset = build_production_dataset(10, 22, 100_000);
 
         group.bench_with_input(BenchmarkId::from_parameter(max_mm), &max_mm, |b, _| {
             b.iter(|| {
-                let seeds =
-                    SeedingEngine::new(black_box(&dataset.queries), black_box(&dataset.store))
-                        .run(black_box(&seed_config))
-                        .unwrap();
+                let seeds = run_seeding(black_box(&dataset), black_box(&seed_config));
                 black_box(seed_count(&seeds));
             });
         });
@@ -187,16 +182,13 @@ fn bench_seed_query_scaling(c: &mut Criterion) {
     // Hold target size fixed and measure how global query traversal scales
     // as more queries are packed into the combined query corpus.
     for query_count in [1, 10, 50, 100] {
-        let dataset = build_production_dataset(query_count, 22, 100_000, &seed_config);
+        let dataset = build_production_dataset(query_count, 22, 100_000);
         group.bench_with_input(
             BenchmarkId::from_parameter(query_count),
             &query_count,
             |b, _| {
                 b.iter(|| {
-                    let seeds =
-                        SeedingEngine::new(black_box(&dataset.queries), black_box(&dataset.store))
-                            .run(black_box(&seed_config))
-                            .unwrap();
+                    let seeds = run_seeding(black_box(&dataset), black_box(&seed_config));
                     black_box(seed_count(&seeds));
                 });
             },
@@ -213,13 +205,11 @@ fn bench_seed_long_mismatch(c: &mut Criterion) {
     // Stress test: 21nt seed on 22nt query with 2 mismatches.
     // This mirrors the scenario where C pulls ahead by 3x.
     let seed_config = mismatch_seed_config(21, 2, 2, 2, true);
-    let dataset = build_production_dataset(1, 22, 100_000, &seed_config);
+    let dataset = build_production_dataset(1, 22, 100_000);
 
     group.bench_function("seed_21_mm_2_2", |b| {
         b.iter(|| {
-            let seeds = SeedingEngine::new(black_box(&dataset.queries), black_box(&dataset.store))
-                .run(black_box(&seed_config))
-                .unwrap();
+            let seeds = run_seeding(black_box(&dataset), black_box(&seed_config));
             black_box(seed_count(&seeds));
         });
     });
