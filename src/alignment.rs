@@ -22,20 +22,6 @@ pub enum PairClass {
 }
 
 impl PairClass {
-    /// Classify two physical bases from the same duplex column.
-    #[inline]
-    pub const fn from_bases(query: Base, target: Base) -> Self {
-        match (query, target) {
-            (Base::Gap, _) => Self::TargetBulge,
-            (_, Base::Gap) => Self::QueryBulge,
-            _ => match query.pair_type(target) {
-                PairType::Canonical => Self::Canonical,
-                PairType::Wobble => Self::Wobble,
-                PairType::Mismatch => Self::Mismatch,
-            },
-        }
-    }
-
     /// Single-character class code used by the detailed output format.
     pub const fn symbol(self) -> char {
         match self {
@@ -59,43 +45,48 @@ impl PairClass {
 }
 
 /// One resolved alignment column in physical duplex order.
-///
-/// [`Base::Gap`] marks the side a traceback step did not consume. Normalized
-/// query and target sequences never contain gap-ranked input bases, so every
-/// other value is an actual consumed input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlignColumn {
-    class: PairClass,
-    query: Base,
-    target: Base,
+pub enum AlignColumn {
+    /// Both strands consumed a base.
+    Pair(Base, Base),
+    /// Query consumed a base opposite a gap on the target.
+    QueryBulge(Base),
+    /// Target consumed a base opposite a gap on the query.
+    TargetBulge(Base),
 }
+
+const _: () = assert!(size_of::<AlignColumn>() == 2);
 
 impl AlignColumn {
     /// How this column pairs.
     #[inline]
-    pub const fn class(&self) -> PairClass {
-        self.class
+    pub const fn class(self) -> PairClass {
+        match self {
+            Self::Pair(query, target) => match query.pair_type(target) {
+                PairType::Canonical => PairClass::Canonical,
+                PairType::Wobble => PairClass::Wobble,
+                PairType::Mismatch => PairClass::Mismatch,
+            },
+            Self::QueryBulge(_) => PairClass::QueryBulge,
+            Self::TargetBulge(_) => PairClass::TargetBulge,
+        }
     }
 
-    /// Query-side base, or [`Base::Gap`] on a target bulge.
+    /// Query-side base, or `None` on a target bulge.
     #[inline]
-    pub const fn query(&self) -> Base {
-        self.query
+    pub const fn query(self) -> Option<Base> {
+        match self {
+            Self::Pair(query, _) | Self::QueryBulge(query) => Some(query),
+            Self::TargetBulge(_) => None,
+        }
     }
 
-    /// Target-side base, or [`Base::Gap`] on a query bulge.
+    /// Target-side base, or `None` on a query bulge.
     #[inline]
-    pub const fn target(&self) -> Base {
-        self.target
-    }
-
-    /// A column of two physical bases; [`Base::Gap`] marks an unconsumed side.
-    #[inline]
-    pub const fn new(query: Base, target: Base) -> Self {
-        Self {
-            class: PairClass::from_bases(query, target),
-            query,
-            target,
+    pub const fn target(self) -> Option<Base> {
+        match self {
+            Self::Pair(_, target) | Self::TargetBulge(target) => Some(target),
+            Self::QueryBulge(_) => None,
         }
     }
 }
@@ -127,9 +118,9 @@ pub(crate) fn resolve(
         .chain(seed)
         .chain(right.iter().rev())
         .map(|step| match step {
-            TraceOp::Match => AlignColumn::new(q.next().unwrap(), t.next().unwrap()),
-            TraceOp::GapQ => AlignColumn::new(q.next().unwrap(), Base::Gap),
-            TraceOp::GapT => AlignColumn::new(Base::Gap, t.next().unwrap()),
+            TraceOp::Match => AlignColumn::Pair(q.next().unwrap(), t.next().unwrap()),
+            TraceOp::GapQ => AlignColumn::QueryBulge(q.next().unwrap()),
+            TraceOp::GapT => AlignColumn::TargetBulge(t.next().unwrap()),
         })
         .collect()
 }
@@ -139,34 +130,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn columns_mark_the_unconsumed_input_with_gap() {
-        let target_only = AlignColumn::new(Base::Gap, Base::U);
+    fn bulge_columns_expose_only_their_consumed_side() {
+        let target_only = AlignColumn::TargetBulge(Base::U);
+        assert_eq!(target_only.class(), PairClass::TargetBulge);
+        assert_eq!(target_only.query(), None);
+        assert_eq!(target_only.target(), Some(Base::U));
 
-        assert_eq!(
-            target_only,
-            AlignColumn {
-                class: PairClass::TargetBulge,
-                query: Base::Gap,
-                target: Base::U,
-            }
-        );
+        let query_only = AlignColumn::QueryBulge(Base::G);
+        assert_eq!(query_only.class(), PairClass::QueryBulge);
+        assert_eq!(query_only.query(), Some(Base::G));
+        assert_eq!(query_only.target(), None);
     }
 
     #[test]
-    fn every_column_classifies_gaps_first_then_by_pair_type() {
-        const BASES: [Base; 6] = [Base::Gap, Base::A, Base::C, Base::G, Base::N, Base::U];
+    fn every_pair_column_classifies_by_pair_type() {
+        const BASES: [Base; 5] = [Base::A, Base::C, Base::G, Base::N, Base::U];
         for q in BASES {
             for t in BASES {
-                let expected = match (q, t) {
-                    (Base::Gap, _) => PairClass::TargetBulge,
-                    (_, Base::Gap) => PairClass::QueryBulge,
-                    _ => match q.pair_type(t) {
-                        PairType::Canonical => PairClass::Canonical,
-                        PairType::Wobble => PairClass::Wobble,
-                        PairType::Mismatch => PairClass::Mismatch,
-                    },
+                let expected = match q.pair_type(t) {
+                    PairType::Canonical => PairClass::Canonical,
+                    PairType::Wobble => PairClass::Wobble,
+                    PairType::Mismatch => PairClass::Mismatch,
                 };
-                assert_eq!(PairClass::from_bases(q, t), expected, "{q:?}-{t:?}");
+                let col = AlignColumn::Pair(q, t);
+                assert_eq!(col.class(), expected, "{q:?}-{t:?}");
+                assert_eq!(col.query(), Some(q));
+                assert_eq!(col.target(), Some(t));
             }
         }
     }

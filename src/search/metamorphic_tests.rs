@@ -19,38 +19,6 @@ use rstest::rstest;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
-fn alignment_key(hit: &SearchHit) -> Option<String> {
-    hit.alignment.as_ref().map(|columns| {
-        columns
-            .iter()
-            .map(|column| {
-                format!(
-                    "{}{}{}",
-                    column.class().symbol(),
-                    column.query().to_byte() as char,
-                    column.target().to_byte() as char
-                )
-            })
-            .collect()
-    })
-}
-
-fn hit_key(
-    hit: &SearchHit,
-    queries: &[(String, Sequence)],
-    targets: &TargetRegistry,
-) -> impl Ord + std::fmt::Debug {
-    (
-        queries[hit.query_idx as usize].0.clone(),
-        targets.get_name(hit.target_idx as usize).to_string(),
-        (hit.query_range.start, hit.query_range.end),
-        (hit.target_range.start, hit.target_range.end),
-        hit.strand,
-        hit.energy,
-        alignment_key(hit),
-    )
-}
-
 fn hit_keys(
     hits: Vec<SearchHit>,
     queries: &[(String, Sequence)],
@@ -58,7 +26,17 @@ fn hit_keys(
 ) -> Vec<impl Ord + std::fmt::Debug> {
     let mut keys: Vec<_> = hits
         .iter()
-        .map(|hit| hit_key(hit, queries, targets))
+        .map(|hit| {
+            (
+                queries[hit.query_idx as usize].0.clone(),
+                targets.get_name(hit.target_idx as usize).to_string(),
+                (hit.query_range.start, hit.query_range.end),
+                (hit.target_range.start, hit.target_range.end),
+                hit.strand,
+                hit.energy,
+                format!("{:?}", hit.alignment),
+            )
+        })
         .collect();
     keys.sort();
     keys

@@ -170,40 +170,36 @@ mod tests {
             ("AC-GUAC", "UGACAUG", 0),
             ("AC-GUAC", "UGACAUG", 5),
         ] {
-            let qcols: Vec<_> = q_row.chars().map(|b| Base::try_from(b).unwrap()).collect();
-            let tcols: Vec<_> = t_row.chars().map(|b| Base::try_from(b).unwrap()).collect();
-            let query: Vec<_> = qcols.iter().copied().filter(|b| *b != Base::Gap).collect();
-            let target: Vec<_> = tcols.iter().copied().filter(|b| *b != Base::Gap).collect();
+            let parse_col = |c: char| (c != '-').then(|| Base::try_from(c).unwrap());
+            let rank = |b: Option<Base>| b.map_or(0, Base::as_usize);
+            let qcols: Vec<Option<Base>> = q_row.chars().map(parse_col).collect();
+            let tcols: Vec<Option<Base>> = t_row.chars().map(parse_col).collect();
+            let query: Vec<_> = qcols.iter().copied().flatten().collect();
+            let target: Vec<_> = tcols.iter().copied().flatten().collect();
             let mut table = [[[[-100000; 6]; 6]; 6]; 6];
             for (&q, &t) in qcols.iter().zip(&tcols) {
-                if q != Base::Gap && t != Base::Gap {
+                if let (Some(q), Some(t)) = (q, t) {
                     table[0][q.as_usize()][0][t.as_usize()] = 11;
                     table[q.as_usize()][0][t.as_usize()][0] = 17;
                 }
             }
             for (q, t) in qcols.windows(2).zip(tcols.windows(2)) {
-                table[q[0].as_usize()][q[1].as_usize()][t[0].as_usize()][t[1].as_usize()] =
-                    100 + q[0].as_usize() as i32 * 10 + t[1].as_usize() as i32;
+                table[rank(q[0])][rank(q[1])][rank(t[0])][rank(t[1])] =
+                    100 + rank(q[0]) as i32 * 10 + rank(t[1]) as i32;
             }
             let score: i32 = qcols
                 .windows(2)
                 .zip(tcols.windows(2))
-                .map(|(q, t)| 100 + q[0].as_usize() as i32 * 10 + t[1].as_usize() as i32)
+                .map(|(q, t)| 100 + rank(q[0]) as i32 * 10 + rank(t[1]) as i32)
                 .sum();
-            let qs = qcols[..seed_column]
-                .iter()
-                .filter(|b| **b != Base::Gap)
-                .count();
-            let ts = tcols[..seed_column]
-                .iter()
-                .filter(|b| **b != Base::Gap)
-                .count();
+            let qs = qcols[..seed_column].iter().flatten().count();
+            let ts = tcols[..seed_column].iter().flatten().count();
             assert!(qcols[seed_column..seed_column + 2]
                 .iter()
-                .all(|b| *b != Base::Gap));
+                .all(Option::is_some));
             assert!(tcols[seed_column..seed_column + 2]
                 .iter()
-                .all(|b| *b != Base::Gap));
+                .all(Option::is_some));
             let seed = SeedHit::new(qs, 0, ts, 2, crate::Strand::Forward);
             for penalty in [0, 7] {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));

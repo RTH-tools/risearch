@@ -137,7 +137,7 @@ fn write_alignment_prelude(out: &mut Vec<u8>, hit: &SearchHit) {
         return;
     };
     for column in align {
-        out.push(column.query().to_byte());
+        out.push(column.query().map_or(b'-', Base::to_byte));
     }
     out.push(b'\n');
 
@@ -171,7 +171,7 @@ fn push_pairing_string(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {
 /// The target row, shared by the detailed block and the binding-site column.
 fn push_target_row(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {
     for column in alignment {
-        buf.push(column.target().to_byte());
+        buf.push(column.target().map_or(b'-', Base::to_byte));
     }
 }
 
@@ -183,14 +183,14 @@ mod tests {
     #[test]
     fn detailed_rows_preserve_asymmetry_gaps_wobble_and_trailing_space() {
         let alignment = [
-            AlignColumn::new(Base::A, Base::U),
-            AlignColumn::new(Base::C, Base::G),
-            AlignColumn::new(Base::G, Base::U),
-            AlignColumn::new(Base::U, Base::U),
-            AlignColumn::new(Base::G, Base::Gap),
-            AlignColumn::new(Base::Gap, Base::A),
-            AlignColumn::new(Base::C, Base::G),
-            AlignColumn::new(Base::A, Base::A),
+            AlignColumn::Pair(Base::A, Base::U),
+            AlignColumn::Pair(Base::C, Base::G),
+            AlignColumn::Pair(Base::G, Base::U),
+            AlignColumn::Pair(Base::U, Base::U),
+            AlignColumn::QueryBulge(Base::G),
+            AlignColumn::TargetBulge(Base::A),
+            AlignColumn::Pair(Base::C, Base::G),
+            AlignColumn::Pair(Base::A, Base::A),
         ];
         let hit = SearchHit {
             query_idx: 0,
@@ -244,14 +244,14 @@ mod tests {
     #[test]
     fn cigar_rows_carry_the_pairing_symbol_string() {
         let alignment = [
-            AlignColumn::new(Base::A, Base::U),
-            AlignColumn::new(Base::C, Base::G),
-            AlignColumn::new(Base::G, Base::U),
-            AlignColumn::new(Base::U, Base::U),
-            AlignColumn::new(Base::G, Base::Gap),
-            AlignColumn::new(Base::Gap, Base::A),
-            AlignColumn::new(Base::C, Base::G),
-            AlignColumn::new(Base::A, Base::A),
+            AlignColumn::Pair(Base::A, Base::U),
+            AlignColumn::Pair(Base::C, Base::G),
+            AlignColumn::Pair(Base::G, Base::U),
+            AlignColumn::Pair(Base::U, Base::U),
+            AlignColumn::QueryBulge(Base::G),
+            AlignColumn::TargetBulge(Base::A),
+            AlignColumn::Pair(Base::C, Base::G),
+            AlignColumn::Pair(Base::A, Base::A),
         ];
         let hit = SearchHit {
             query_idx: 0,
