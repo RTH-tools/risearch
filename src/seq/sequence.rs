@@ -29,17 +29,17 @@ impl TryFrom<&[u8]> for Sequence {
     type Error = String;
 
     fn try_from(raw: &[u8]) -> Result<Self, Self::Error> {
-        let mut bases = Vec::with_capacity(raw.len());
+        let mut sequence = Vec::with_capacity(raw.len());
         for &b in raw {
-            match Base::try_from(b as char) {
-                Ok(Base::Gap) => {}
-                Ok(base) => bases.push(base),
-                Err(_) if b == b'.' => {}
-                Err(_) if b.is_ascii_alphabetic() => bases.push(Base::N),
-                Err(_) => return Err(format!("byte=0x{b:02X} ('{}')", b as char)),
-            }
+            let base = match Base::from_ascii(b) {
+                Some(base) => base,
+                None if matches!(b, b'-' | b'.') => continue,
+                None if b.is_ascii_alphabetic() => Base::N,
+                None => return Err(format!("byte=0x{b:02X} ('{}')", b as char)),
+            };
+            sequence.push(base);
         }
-        Ok(Self(bases))
+        Ok(Self(sequence))
     }
 }
 

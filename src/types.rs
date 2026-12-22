@@ -1,15 +1,9 @@
 //! Core domain types used across the codebase
 
-/// Nucleotide/gap representation for DSM indexing and sequence operations.
-///
-/// The discriminants are the canonical internal rank. DSM tables, DP scoring,
-/// and suffix-array construction/partitioning all depend on this exact order.
+/// RNA bases have ranks `1..=5`. Rank zero is reserved for non-base symbols.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Base {
-    /// Gap column. Rank 0 doubles as the DSM lookup and SA-partitioning sentinel.
-    #[default]
-    Gap = 0,
     /// Adenine.
     A = 1,
     /// Cytosine.
@@ -22,37 +16,45 @@ pub enum Base {
     U = 5,
 }
 
-/// Base → lowercase ASCII byte (for to_byte())
-static BASE_TO_BYTE: [u8; 6] = *b"-acgnu";
-
 impl TryFrom<char> for Base {
     type Error = String;
 
     fn try_from(c: char) -> Result<Self, Self::Error> {
-        match c.to_ascii_uppercase() {
-            'A' => Ok(Base::A),
-            'C' => Ok(Base::C),
-            'G' => Ok(Base::G),
-            'U' | 'T' => Ok(Base::U),
-            'N' => Ok(Base::N),
-            '-' => Ok(Base::Gap),
-            _ => Err(format!("invalid base '{c}'")),
-        }
+        u8::try_from(c)
+            .ok()
+            .and_then(Self::from_ascii)
+            .ok_or_else(|| format!("invalid base '{c}'"))
     }
 }
 
 impl Base {
-    /// Convert to array index
+    /// Decode one ASCII nucleotide, folding case and treating T as U.
+    #[inline]
+    pub(crate) const fn from_ascii(b: u8) -> Option<Self> {
+        match b.to_ascii_uppercase() {
+            b'A' => Some(Self::A),
+            b'C' => Some(Self::C),
+            b'G' => Some(Self::G),
+            b'U' | b'T' => Some(Self::U),
+            b'N' => Some(Self::N),
+            _ => None,
+        }
+    }
+
+    /// Convert to array index (`1..=5`).
     #[inline]
     pub const fn as_usize(self) -> usize {
         self as usize
     }
 
-    /// Convert raw u8 byte representation back to Base.
+    /// Decode a nucleotide rank.
+    ///
+    /// # Panics
+    ///
+    /// Panics for any rank outside `1..=5`, including zero.
     #[inline]
     pub fn from_u8(v: u8) -> Self {
         match v {
-            0 => Base::Gap,
             1 => Base::A,
             2 => Base::C,
             3 => Base::G,
@@ -62,24 +64,34 @@ impl Base {
         }
     }
 
-    /// Convert raw u8 byte representation.
+    /// Rank zero marks the absence of a base.
+    #[inline]
+    pub(crate) fn from_symbol(rank: u8) -> Option<Self> {
+        (rank != 0).then(|| Self::from_u8(rank))
+    }
+
+    /// Convert raw rank byte (`1..=5`).
     #[inline]
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
 
-    /// Convert Base to lowercase ASCII byte (a, g, c, t, n, -)
-    /// Used for display and output formatting.
+    /// Convert `Base` to lowercase ASCII byte (`a`, `c`, `g`, `n`, `u`).
     #[inline]
-    pub fn to_byte(self) -> u8 {
-        BASE_TO_BYTE[self.as_usize()]
+    pub const fn to_byte(self) -> u8 {
+        match self {
+            Base::A => b'a',
+            Base::C => b'c',
+            Base::G => b'g',
+            Base::N => b'n',
+            Base::U => b'u',
+        }
     }
 
-    /// Watson-Crick complement (A <-> U/T, G <-> C)
+    /// Watson-Crick complement (A <-> U/T, G <-> C).
     #[inline(always)]
     pub const fn complement(self) -> Self {
         match self {
-            Base::Gap => Base::Gap,
             Base::A => Base::U,
             Base::G => Base::C,
             Base::C => Base::G,
@@ -88,7 +100,7 @@ impl Base {
         }
     }
 
-    /// True for the four matchable bases (A, C, G, U); false for N and Gap.
+    /// True for the four matchable bases (A, C, G, U); false for N.
     #[inline(always)]
     pub(crate) const fn is_matchable(self) -> bool {
         matches!(self, Base::A | Base::C | Base::G | Base::U)
@@ -132,11 +144,8 @@ impl PairType {
     }
 }
 
-/// Number of nucleotide types (Gap, A, C, G, N, U)
-pub(crate) const BASE_COUNT: usize = 6;
-
-/// Constant for Gap index used in array indexing and DSM lookups.
-pub(crate) const GAP: u8 = Base::Gap.as_u8();
+/// Number of ranks, including the reserved zero and five nucleotide ranks.
+pub(crate) const SYMBOL_COUNT: usize = 6;
 
 /// Strand direction for search
 
@@ -280,7 +289,7 @@ impl From<&str> for DsmId {
 mod tests {
     use super::{Base, DsmId, Energy, PairType, Strand};
 
-    const BASES: [Base; 6] = [Base::Gap, Base::A, Base::C, Base::G, Base::N, Base::U];
+    const BASES: [Base; 5] = [Base::A, Base::C, Base::G, Base::N, Base::U];
     const CANONICAL: [(Base, Base); 4] = [
         (Base::A, Base::U),
         (Base::U, Base::A),
@@ -291,18 +300,20 @@ mod tests {
 
     #[test]
     fn base_discriminants_are_canonical_internal_rank() {
-        assert_eq!(Base::Gap.as_u8(), 0);
         assert_eq!(Base::A.as_u8(), 1);
         assert_eq!(Base::C.as_u8(), 2);
         assert_eq!(Base::G.as_u8(), 3);
         assert_eq!(Base::N.as_u8(), 4);
         assert_eq!(Base::U.as_u8(), 5);
+        assert_eq!(size_of::<Option<Base>>(), 1);
     }
 
     #[test]
-    fn from_u8_round_trips_every_rank() {
+    fn from_u8_round_trips_every_base() {
+        assert_eq!(Base::from_symbol(0), None);
         for base in BASES {
             assert_eq!(Base::from_u8(base.as_u8()), base);
+            assert_eq!(Base::from_symbol(base.as_u8()), Some(base));
         }
     }
 
@@ -314,7 +325,7 @@ mod tests {
 
     #[test]
     fn lower_bytes_are_the_output_alphabet() {
-        assert_eq!(BASES.map(Base::to_byte), *b"-acgnu");
+        assert_eq!(BASES.map(Base::to_byte), *b"acgnu");
     }
 
     #[test]
@@ -326,11 +337,11 @@ mod tests {
             ('U', Base::U),
             ('T', Base::U),
             ('N', Base::N),
-            ('-', Base::Gap),
         ] {
             assert_eq!(Base::try_from(c), Ok(base));
             assert_eq!(Base::try_from(c.to_ascii_lowercase()), Ok(base));
         }
+        assert_eq!(Base::try_from('-'), Err("invalid base '-'".to_string()));
         assert_eq!(Base::try_from('x'), Err("invalid base 'x'".to_string()));
     }
 
@@ -338,7 +349,7 @@ mod tests {
     fn complement_swaps_watson_crick_partners_and_fixes_the_rest() {
         assert_eq!(
             BASES.map(Base::complement),
-            [Base::Gap, Base::U, Base::G, Base::C, Base::N, Base::A]
+            [Base::U, Base::G, Base::C, Base::N, Base::A]
         );
     }
 
@@ -348,7 +359,6 @@ mod tests {
             assert!(base.is_matchable());
         }
         assert!(!Base::N.is_matchable());
-        assert!(!Base::Gap.is_matchable());
     }
 
     #[test]

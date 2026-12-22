@@ -14,7 +14,7 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::types::{DsmId, Energy, BASE_COUNT};
+use crate::types::{DsmId, Energy, SYMBOL_COUNT};
 
 mod model;
 mod parse;
@@ -22,18 +22,33 @@ mod tables;
 
 pub use model::ScoringModel;
 
-pub(crate) type DsmTable = [[[[i32; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT];
+/// Rank used for a missing base or a boundary in scoring tables.
+pub(crate) const GAP: u8 = 0;
 
-pub(crate) const DSM_FLAT_SIZE: usize = BASE_COUNT * BASE_COUNT * BASE_COUNT * BASE_COUNT;
+pub(crate) type DsmTable = [[[[i32; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
+
+pub(crate) const DSM_FLAT_SIZE: usize = SYMBOL_COUNT.pow(4);
 
 pub(crate) const DSM_HEADER: [&str; 5] = ["q1", "q2", "t1", "t2", "delta_g_kcal_per_mol"];
 
 #[inline(always)]
 pub(crate) const fn flat_idx(q1: u8, q2: u8, t1: u8, t2: u8) -> usize {
-    (q1 as usize) * BASE_COUNT.pow(3)
-        + (q2 as usize) * BASE_COUNT.pow(2)
-        + (t1 as usize) * BASE_COUNT
+    (q1 as usize) * SYMBOL_COUNT.pow(3)
+        + (q2 as usize) * SYMBOL_COUNT.pow(2)
+        + (t1 as usize) * SYMBOL_COUNT
         + t2 as usize
+}
+
+fn for_each_cell(mut f: impl FnMut(usize, usize, usize, usize)) {
+    for q1 in 0..SYMBOL_COUNT {
+        for q2 in 0..SYMBOL_COUNT {
+            for t1 in 0..SYMBOL_COUNT {
+                for t2 in 0..SYMBOL_COUNT {
+                    f(q1, q2, t1, t2);
+                }
+            }
+        }
+    }
 }
 
 const MODELS: [(&str, &str); 4] = [
@@ -127,32 +142,19 @@ fn interpolate_tables(
     table_2: &DsmTable,
     temps: [f64; 3],
 ) -> (Energy, DsmTable) {
-    let mut table = [[[[0i32; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT];
-    for q1 in 0..BASE_COUNT {
-        for q2 in 0..BASE_COUNT {
-            for t1 in 0..BASE_COUNT {
-                for t2 in 0..BASE_COUNT {
-                    table[q1][q2][t1][t2] =
-                        lerp(table_1[q1][q2][t1][t2], table_2[q1][q2][t1][t2], temps);
-                }
-            }
-        }
-    }
+    let mut table = [[[[0i32; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
+    for_each_cell(|q1, q2, t1, t2| {
+        table[q1][q2][t1][t2] = lerp(table_1[q1][q2][t1][t2], table_2[q1][q2][t1][t2], temps);
+    });
     (Energy(lerp(offset_1.0, offset_2.0, temps)), table)
 }
 
 /// Swap query and target strands: `out[q1][q2][t1][t2] = table[t2][t1][q2][q1]`.
 fn transpose_table(table: &DsmTable) -> DsmTable {
-    let mut out = [[[[0i32; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT];
-    for q1 in 0..BASE_COUNT {
-        for q2 in 0..BASE_COUNT {
-            for t1 in 0..BASE_COUNT {
-                for t2 in 0..BASE_COUNT {
-                    out[q1][q2][t1][t2] = table[t2][t1][q2][q1];
-                }
-            }
-        }
-    }
+    let mut out = [[[[0i32; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
+    for_each_cell(|q1, q2, t1, t2| {
+        out[q1][q2][t1][t2] = table[t2][t1][q2][q1];
+    });
     out
 }
 
@@ -180,7 +182,7 @@ mod tests {
         let (init, source) = DsmRegistry::load(&DsmId::from("t04"), 37).unwrap();
         let model = ScoringModel::new(&source, init, Energy::from_kcal(0.0));
         let score = model.score_bases(Base::A, Base::C, Base::U, Base::G);
-        let gap_score = model.score_bases(Base::Gap, Base::A, Base::Gap, Base::U);
+        let gap_score = model.score(GAP, Base::A.as_u8(), GAP, Base::U.as_u8());
         assert!(
             gap_score != 0 || score != 0,
             "At least one transition query should be non-zero"

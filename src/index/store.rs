@@ -10,7 +10,7 @@ use memmap2::Mmap;
 
 use crate::error::{Error, Result};
 use crate::index::archive::{self, ArchivedTargetStore, TargetRecord, TargetStore};
-use crate::index::sa::{SuffixIndex, SuffixIndexView};
+use crate::index::sa::{SuffixIndex, SuffixIndexView, SENTINEL};
 use crate::index::view::TargetView;
 use crate::seq::Sequence;
 use crate::types::{Base, Strand};
@@ -129,7 +129,8 @@ impl TargetRegistry {
 
     /// Get a seed-search view of the combined SA and sequence.
     pub fn view(&self) -> TargetView<'_> {
-        TargetView::new(self.suffixes(), &self.offsets)
+        // SAFETY: both constructors validate strand bounds and ranks in this mapping.
+        unsafe { TargetView::new(self.suffixes(), &self.offsets) }
     }
 
     /// Return the selected physical target strand in duplex-column order.
@@ -151,8 +152,7 @@ impl TargetRegistry {
         let root = self.root();
         let bytes = root.sequence.as_slice();
         let suffix_array = archive::archived_u64_as_native(root.suffix_array.as_slice());
-        // SAFETY: `open` validates every stored byte as a Base discriminant.
-        unsafe { SuffixIndexView::from_bytes_unchecked(bytes, suffix_array) }
+        SuffixIndexView::new(bytes, suffix_array)
     }
 }
 
@@ -166,7 +166,7 @@ fn target_store(
     }
 
     let mut records = Vec::with_capacity(targets.len());
-    let mut combined_bases = Vec::with_capacity(targets.iter().map(|(_, s)| 2 * s.len() + 2).sum());
+    let mut symbols = Vec::with_capacity(targets.iter().map(|(_, s)| 2 * s.len() + 2).sum());
 
     for (name, sequence) in targets {
         records.push(TargetRecord {
@@ -174,13 +174,13 @@ fn target_store(
             len: sequence.len() as u64,
         });
 
-        combined_bases.extend(sequence[..].iter().rev().copied());
-        combined_bases.push(Base::Gap);
-        combined_bases.extend(sequence.iter().copied().map(Base::complement));
-        combined_bases.push(Base::Gap);
+        symbols.extend(sequence.iter().rev().map(|b| b.as_u8()));
+        symbols.push(SENTINEL);
+        symbols.extend(sequence.iter().map(|b| b.complement().as_u8()));
+        symbols.push(SENTINEL);
     }
 
-    let suffix_index = SuffixIndex::build(combined_bases, threads)?;
+    let suffix_index = SuffixIndex::build(symbols, threads)?;
 
     Ok(TargetStore {
         targets: records,
@@ -191,14 +191,12 @@ fn target_store(
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
     use std::os::unix::fs::FileTypeExt;
     use std::path::Path;
 
     use tempfile::tempdir;
 
     use crate::error::Error;
-    use crate::index::sa::SuffixIndex;
     use crate::seq::Sequence;
     use crate::types::{Base, Strand};
 
@@ -255,10 +253,10 @@ mod tests {
 
     #[test]
     fn map_seed_pos_resolves_the_target_block() {
-        let sequence = [Base::Gap; 24];
+        let records = [("a", "ACGUA"), ("b", "UUGCA")];
+        let store = TargetRegistry::build(targets(&records), None).unwrap();
+        let target = store.view();
         let offsets = [0, 12];
-        let suffix_index = SuffixIndex::build(sequence.to_vec(), Some(NonZeroUsize::MIN)).unwrap();
-        let target = crate::index::view::TargetView::new(suffix_index.view(), &offsets);
         let seed_len = 2;
 
         for (block_idx, block_start) in offsets.iter().copied().enumerate() {
@@ -281,10 +279,8 @@ mod tests {
 
     #[test]
     fn target_view_maps_positions_in_both_strands() {
-        let sequence = [Base::Gap; 12];
-        let offsets = [0];
-        let suffix_index = SuffixIndex::build(sequence.to_vec(), Some(NonZeroUsize::MIN)).unwrap();
-        let target = crate::index::view::TargetView::new(suffix_index.view(), &offsets);
+        let store = TargetRegistry::build(targets(&[("a", "ACGUA")]), None).unwrap();
+        let target = store.view();
         let seq_len = 5;
         let seed_len = 2;
 

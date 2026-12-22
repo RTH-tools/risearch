@@ -13,6 +13,9 @@ use libsais::SuffixArrayConstruction;
 use crate::error::Error;
 use crate::types::Base;
 
+/// Separates strands and sorts before every nucleotide.
+pub(super) const SENTINEL: u8 = 0;
+
 /// An owned sequence and the lexicographically ordered suffixes built over it.
 ///
 /// `suffix_array` may contain either every suffix or an order-preserving subset
@@ -21,8 +24,8 @@ use crate::types::Base;
 /// separated.
 ///
 /// The sequence is stored as bytes so it can be handed to the archive writer
-/// and reinterpreted from a mapping without copying. All bytes are valid
-/// [`Base`] discriminants.
+/// and reinterpreted from a mapping without copying. Each byte is a base rank
+/// or [`SENTINEL`].
 ///
 /// This is the in-memory form only. The persisted form lives in
 /// [`crate::index::archive`] and always holds the complete suffix array; the
@@ -39,33 +42,21 @@ pub(crate) struct SuffixIndex {
 /// still refer to the paired sequence.
 #[derive(Clone, Copy)]
 pub(crate) struct SuffixIndexView<'a> {
-    sequence: &'a [Base],
+    sequence: &'a [u8],
     suffix_array: &'a [u64],
 }
 
 impl<'a> SuffixIndexView<'a> {
-    /// Project a view from an invariant-bearing byte representation.
-    ///
-    /// This reinterprets the sequence bytes as [`Base`] values without copying.
-    /// It is restricted to owners such as [`SuffixIndex`] and validated archive
-    /// boundaries that already establish the sequence/suffix-array pairing.
-    ///
-    /// # Safety
-    ///
-    /// Every byte in `sequence` must be a valid [`Base`] discriminant.
-    #[inline]
-    pub(super) unsafe fn from_bytes_unchecked(sequence: &'a [u8], suffix_array: &'a [u64]) -> Self {
-        let sequence =
-            unsafe { std::slice::from_raw_parts(sequence.as_ptr().cast(), sequence.len()) };
+    pub(super) fn new(sequence: &'a [u8], suffix_array: &'a [u64]) -> Self {
         Self {
             sequence,
             suffix_array,
         }
     }
 
-    /// Return the indexed sequence.
+    /// Indexed symbols, including separators.
     #[inline]
-    pub(crate) fn sequence(self) -> &'a [Base] {
+    pub(crate) fn sequence(self) -> &'a [u8] {
         self.sequence
     }
 
@@ -91,29 +82,37 @@ impl<'a> SuffixIndexView<'a> {
         &self.suffix_array[interval]
     }
 
-    /// Read `sequence[suffix_array[sa_idx] + depth]`, or `Base::Gap` past its end.
-    ///
-    /// A depth beyond the sequence reads as `Gap` so descent stops there; a
-    /// suffix array that is not sorted cannot walk off the sequence.
+    /// Read a base at this depth. A separator or the end of the sequence
+    /// yields `None`. An ambiguous nucleotide is still `Some(Base::N)`.
     ///
     /// # Safety
     ///
     /// `sa_idx` must be in bounds.
     #[inline(always)]
-    pub(crate) unsafe fn base_unchecked(self, sa_idx: usize, depth: usize) -> Base {
+    pub(crate) unsafe fn base_unchecked(self, sa_idx: usize, depth: usize) -> Option<Base> {
+        // SAFETY: the caller guarantees that the suffix index is in bounds.
+        Base::from_symbol(unsafe { self.symbol_unchecked(sa_idx, depth) })
+    }
+
+    /// Read the rank for suffix ordering, or [`SENTINEL`] past the end.
+    ///
+    /// # Safety
+    ///
+    /// `sa_idx` must be in bounds.
+    #[inline(always)]
+    pub(crate) unsafe fn symbol_unchecked(self, sa_idx: usize, depth: usize) -> u8 {
         let suffix_pos = unsafe { *self.suffix_array.get_unchecked(sa_idx) as usize };
         self.sequence
-            .get(suffix_pos + depth)
+            .get(suffix_pos.saturating_add(depth))
             .copied()
-            .unwrap_or(Base::Gap)
+            .unwrap_or(SENTINEL)
     }
 }
 
 impl SuffixIndex {
     /// Build the complete suffix array over exactly `sequence`.
     ///
-    /// No sentinel or padding is added. Callers that require a terminal
-    /// [`Base::Gap`] must include it in `sequence` before calling this method.
+    /// Callers supply any separators required by their layout.
     ///
     /// When the `openmp` feature is enabled, `threads` selects the libsais
     /// worker count and `None` uses the OpenMP default. Without that feature,
@@ -122,26 +121,26 @@ impl SuffixIndex {
     /// # Errors
     ///
     /// Returns an error if libsais cannot construct the suffix array.
-    pub(crate) fn build(sequence: Vec<Base>, threads: Option<NonZeroUsize>) -> Result<Self, Error> {
+    pub(super) fn build(sequence: Vec<u8>, threads: Option<NonZeroUsize>) -> Result<Self, Error> {
         let suffix_array = build_suffix_array(&sequence, threads)?;
         Ok(Self {
-            sequence: sequence.into_iter().map(Base::as_u8).collect(),
+            sequence,
             suffix_array,
         })
     }
 
-    /// Build the seed-traversal index over `seed`, terminated by a [`Base::Gap`].
+    /// Build the seed-traversal index over `seed`, terminated by [`SENTINEL`].
     ///
     /// Suffixes too short to reach `min_len` are dropped, which also drops the
-    /// terminal `Gap` suffix; `min_len` must be at least 1.
+    /// terminal sentinel suffix. `min_len` must be at least 1.
     ///
     /// # Errors
     ///
     /// Returns an error if libsais cannot construct the suffix array.
     pub(crate) fn build_for_seed(seed: &[Base], min_len: usize) -> Result<Self, Error> {
         let mut sequence = Vec::with_capacity(seed.len() + 1);
-        sequence.extend_from_slice(seed);
-        sequence.push(Base::Gap);
+        sequence.extend(seed.iter().map(|base| base.as_u8()));
+        sequence.push(SENTINEL);
 
         // A per-query seed is tens of bases; an OpenMP team would cost more than the sort.
         let mut index = Self::build(sequence, Some(NonZeroUsize::MIN))?;
@@ -155,17 +154,11 @@ impl SuffixIndex {
     /// Borrow the sequence and its current suffix selection as one view.
     #[inline]
     pub(crate) fn view(&self) -> SuffixIndexView<'_> {
-        // SAFETY: both constructors store only valid Base discriminants.
-        unsafe { SuffixIndexView::from_bytes_unchecked(&self.sequence, &self.suffix_array) }
+        SuffixIndexView::new(&self.sequence, &self.suffix_array)
     }
 }
 
-fn build_suffix_array(bases: &[Base], threads: Option<NonZeroUsize>) -> Result<Vec<u64>, Error> {
-    // SAFETY: Base is #[repr(u8)] and its enum discriminants perfectly
-    // match the required suffix array lexicographical sort order.
-    let sort_bytes: &[u8] =
-        unsafe { std::slice::from_raw_parts(bases.as_ptr().cast::<u8>(), bases.len()) };
-
+fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<Vec<u64>, Error> {
     #[cfg(feature = "openmp")]
     let sa_raw = {
         // Cap at u16::MAX, the libsais count width.
@@ -173,7 +166,7 @@ fn build_suffix_array(bases: &[Base], threads: Option<NonZeroUsize>) -> Result<V
             Some(n) => libsais::ThreadCount::fixed(n.get().min(u16::MAX as usize) as u16),
             None => libsais::ThreadCount::openmp_default(),
         };
-        SuffixArrayConstruction::for_text(sort_bytes)
+        SuffixArrayConstruction::for_text(symbols)
             .in_owned_buffer()
             .multi_threaded(thread_count)
             .run()
@@ -183,7 +176,7 @@ fn build_suffix_array(bases: &[Base], threads: Option<NonZeroUsize>) -> Result<V
     #[cfg(not(feature = "openmp"))]
     let sa_raw = {
         let _ = threads; // thread count only applies with the `openmp` feature
-        SuffixArrayConstruction::for_text(sort_bytes)
+        SuffixArrayConstruction::for_text(symbols)
             .in_owned_buffer()
             .single_threaded()
             .run()

@@ -8,7 +8,7 @@ use crate::types::{Base, Strand};
 /// Zero-copy target index used by seed search.
 ///
 /// The paired suffix index covers the concatenation
-/// `R(T) + Gap + C(T) + Gap` for every target `T`. The offset directory maps
+/// `R(T) + 0 + C(T) + 0` for every target `T`. The offset directory maps
 /// positions in that global sequence back to a target, physical strand, and
 /// strand-local coordinate. A block ends at the next target offset, or at the
 /// end of the indexed sequence for the final target.
@@ -24,10 +24,13 @@ pub struct TargetView<'a> {
 impl<'a> TargetView<'a> {
     /// Construct a target view from a suffix index and its target directory.
     ///
+    /// # Safety
+    ///
     /// `offsets[i]` must point to the start of target `i`'s
-    /// `R(T) + Gap + C(T) + Gap` block. The offsets must be strictly increasing
-    /// and collectively cover the indexed sequence.
-    pub(crate) fn new(suffixes: SuffixIndexView<'a>, offsets: &'a [usize]) -> Self {
+    /// `R(T) + 0 + C(T) + 0` block. The offsets must be strictly increasing
+    /// and collectively cover the indexed sequence. Each strand must contain
+    /// only valid `Base` ranks, excluding the zero separators.
+    pub(super) unsafe fn new(suffixes: SuffixIndexView<'a>, offsets: &'a [usize]) -> Self {
         Self { suffixes, offsets }
     }
 
@@ -52,7 +55,10 @@ impl<'a> TargetView<'a> {
                 Strand::Forward => 0,
                 Strand::Reverse => seq_len + 1,
             };
-        &self.suffixes.sequence()[offset..offset + seq_len]
+        let bytes = &self.suffixes.sequence()[offset..offset + seq_len];
+        // SAFETY: `new` requires ranks 1..=5 within each strand. The slice
+        // excludes both separators and `Base` has the layout of a u8.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Base>(), bytes.len()) }
     }
 
     /// Convert a half-open target range between physical duplex-view and
@@ -78,7 +84,7 @@ impl<'a> TargetView<'a> {
     ///
     /// The returned start is relative to the physical strand selected by
     /// [`Strand`]. Returns `None` when `global_pos` is outside a physical strand,
-    /// points at a separator [`Base::Gap`], or leaves fewer than `seed_len`
+    /// points at a separator, or leaves fewer than `seed_len`
     /// bases before the next separator.
     #[inline]
     pub(crate) fn map_seed_pos(
@@ -118,7 +124,7 @@ impl<'a> TargetView<'a> {
 mod kani_proofs {
     use super::*;
 
-    // One valid four-base target block: R(T) + Gap + C(T) + Gap for
+    // One valid four-base target block: R(T) + 0 + C(T) + 0 for
     // T = AAGC. Distinct strand contents expose an offset/orientation mixup.
     // The suffix array is empty because these proofs exercise only
     // target geometry; no traversal method reads it.
@@ -127,10 +133,9 @@ mod kani_proofs {
     static OFFSETS: [usize; 1] = [0];
 
     fn fixture() -> TargetView<'static> {
-        // SAFETY: every byte is a valid Base discriminant, and the static
-        // suffix array and sequence share the same immutable lifetime.
-        let suffixes = unsafe { SuffixIndexView::from_bytes_unchecked(&SEQUENCE, &SUFFIX_ARRAY) };
-        TargetView::new(suffixes, &OFFSETS)
+        let suffixes = SuffixIndexView::new(&SEQUENCE, &SUFFIX_ARRAY);
+        // SAFETY: SEQUENCE contains one block with two four-base strands.
+        unsafe { TargetView::new(suffixes, &OFFSETS) }
     }
 
     /// Check physical strand contents and seed containment against a literal

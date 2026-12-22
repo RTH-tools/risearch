@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::index::sa::SuffixIndexView;
-use crate::types::{Base, BASE_COUNT};
+use crate::types::{Base, SYMBOL_COUNT};
 
 const LINEAR_PARTITION_CUTOFF: usize = 1024;
 const MATCHABLE_BUCKETS: [(usize, Base); 4] = [
@@ -69,36 +69,36 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
     /// Partition a sorted SA interval by base character at `depth`.
     ///
     /// Returns boundary positions `[A, C, G, N, U, end]` in suffix-array order.
-    /// The leading `Gap` bucket and the `N` slot are omitted by traversal.
+    /// The leading sentinel bucket and the `N` slot are omitted by traversal.
     #[inline(always)]
     fn partition(
         suffixes: SuffixIndexView<'_>,
         range: &Range<usize>,
         depth: usize,
-    ) -> [usize; BASE_COUNT] {
+    ) -> [usize; SYMBOL_COUNT] {
         let (start, end) = (range.start, range.end);
         if start >= end {
-            return [start; BASE_COUNT];
+            return [start; SYMBOL_COUNT];
         }
 
-        let mut out = [0usize; BASE_COUNT];
+        let mut out = [0usize; SYMBOL_COUNT];
         if end - start <= LINEAR_PARTITION_CUTOFF {
             let mut i = start;
-            for (slot, out_slot) in out.iter_mut().enumerate().take(BASE_COUNT - 1) {
+            for (slot, out_slot) in out.iter_mut().enumerate().take(SYMBOL_COUNT - 1) {
                 let target = (slot + 1) as u8;
                 // SAFETY: `i` is inside this SA interval.
-                while i < end && unsafe { suffixes.base_unchecked(i, depth).as_u8() } < target {
+                while i < end && unsafe { suffixes.symbol_unchecked(i, depth) } < target {
                     i += 1;
                 }
                 *out_slot = i;
             }
         } else {
-            for (slot, out_slot) in out.iter_mut().enumerate().take(BASE_COUNT - 1) {
+            for (slot, out_slot) in out.iter_mut().enumerate().take(SYMBOL_COUNT - 1) {
                 let target = (slot + 1) as u8;
                 *out_slot = Self::lower_bound(suffixes, start..end, depth, target);
             }
         }
-        out[BASE_COUNT - 1] = end;
+        out[SYMBOL_COUNT - 1] = end;
         out
     }
 
@@ -114,7 +114,7 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
         while range.start < range.end {
             let mid = range.start + half;
             // SAFETY: `mid` is inside this SA interval.
-            if unsafe { suffixes.base_unchecked(mid, depth).as_u8() } >= target {
+            if unsafe { suffixes.symbol_unchecked(mid, depth) } >= target {
                 range.end = range.start + half;
             } else {
                 range.start += if half != 0 { half } else { 1 };
@@ -246,7 +246,10 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
         };
 
         // SAFETY: traversal intervals only contain valid SA indices.
-        let singleton_base = unsafe { singleton.base_unchecked(singleton_sa_idx, depth) };
+        let Some(singleton_base) = (unsafe { singleton.base_unchecked(singleton_sa_idx, depth) })
+        else {
+            return;
+        };
         if !singleton_base.is_matchable() {
             return;
         }
@@ -298,8 +301,11 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
             let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
 
             // SAFETY: traversal intervals only contain valid SA indices.
-            let query_base = unsafe { self.query.base_unchecked(query_sa_idx, depth) };
-            let target_base = unsafe { self.target.base_unchecked(target_sa_idx, depth) };
+            let q = unsafe { self.query.base_unchecked(query_sa_idx, depth) };
+            let t = unsafe { self.target.base_unchecked(target_sa_idx, depth) };
+            let (Some(query_base), Some(target_base)) = (q, t) else {
+                return;
+            };
             if !query_base.is_matchable() || !target_base.is_matchable() {
                 return;
             }
@@ -384,9 +390,9 @@ mod tests {
         assert!(suffixes.len() > LINEAR_PARTITION_CUTOFF);
 
         for depth in [0, 1] {
-            for rank in 1..BASE_COUNT as u8 {
+            for rank in 1..SYMBOL_COUNT as u8 {
                 let expected = (0..suffixes.len())
-                    .find(|&i| unsafe { suffixes.base_unchecked(i, depth).as_u8() } >= rank)
+                    .find(|&i| unsafe { suffixes.symbol_unchecked(i, depth) } >= rank)
                     .unwrap_or(suffixes.len());
                 assert_eq!(
                     ParallelSaTraverser::<fn(SeedMatch)>::lower_bound(
@@ -403,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_gap_stops_descent_at_sequence_end() {
+    fn terminal_sentinel_stops_descent_at_sequence_end() {
         let len = 40;
         let query = vec![Base::A; len];
         let target = vec![Base::U; len];
@@ -414,7 +420,7 @@ mod tests {
         let mut emitted_lengths = Vec::new();
 
         // Every suffix is retained, so each depth partitions a multi-suffix
-        // interval in which one suffix has just reached the terminal Gap.
+        // interval in which one suffix has just reached the terminal sentinel.
         assert_eq!(query_suffixes.sequence().len(), len + 1);
         assert_eq!(query_suffixes.len(), len);
         traverse::<false, _>(

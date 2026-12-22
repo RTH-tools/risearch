@@ -1,7 +1,6 @@
 use crate::dp::gotoh::Gotoh;
 use crate::dp::scoring::{GotohRowProfile, GotohScoring};
-use crate::dsm::{flat_idx, ScoringModel};
-use crate::types::{BASE_COUNT, GAP};
+use crate::dsm::{flat_idx, ScoringModel, GAP};
 
 /// Type alias for a Gotoh engine powered by the standard scoring model.
 pub type GotohModel = Gotoh<ScoringModel>;
@@ -58,8 +57,8 @@ impl RowProfile {
 }
 
 impl GotohRowProfile for RowProfile {
-    /// DP sees rank-indexed symbols; this adapter stores one lane per concrete base.
-    const SYMBOL_COUNT: usize = BASE_COUNT;
+    /// One lane for each base and one for the gap.
+    const SYMBOL_COUNT: usize = crate::types::SYMBOL_COUNT;
 
     #[inline(always)]
     fn match_ptr(&self) -> *const i32 {

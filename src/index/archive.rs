@@ -19,6 +19,7 @@ use rkyv::ser::writer::{Buffer, IoWriter};
 use rkyv::ser::Positional;
 
 use crate::error::{Error, Result};
+use crate::index::sa::SENTINEL;
 use crate::types::Base;
 
 /// Bytes preceding the rkyv payload.
@@ -137,10 +138,8 @@ pub(super) fn validate(root: &ArchivedTargetStore, source: &dyn Display) -> Resu
         )));
     }
 
-    // Reinterpreting these bytes as `Base` requires every discriminant to be
-    // valid, and no byte pattern is invalid for the `u8` bytecheck sees. Reduced
-    // as a per-chunk max rather than a short-circuiting `any`, which cannot
-    // vectorize; at index scale that is ~0.1 versus ~0.8 G instructions.
+    // Check the upper bound in parallel. Below we exclude rank zero from
+    // every strand before it can be viewed as a slice of `Base`.
     let max_rank = seq
         .par_chunks(1 << 20)
         .map(|chunk| chunk.iter().copied().fold(0u8, u8::max))
@@ -152,7 +151,6 @@ pub(super) fn validate(root: &ArchivedTargetStore, source: &dyn Display) -> Resu
         )));
     }
 
-    let gap = Base::Gap.as_u8();
     let mut offsets = Vec::with_capacity(root.targets.len());
     let mut cursor = 0usize;
     for target in root.targets.iter() {
@@ -173,9 +171,15 @@ pub(super) fn validate(root: &ArchivedTargetStore, source: &dyn Display) -> Resu
                 source
             )));
         }
-        if seq[cursor + len] != gap || seq[block_end] != gap {
+        let mid = cursor + len;
+        if seq[mid] != SENTINEL || seq[block_end] != SENTINEL {
             return Err(Error::Index(format!(
-                "Target '{name}' block is missing a separator Gap in {source}"
+                "Target '{name}' block is missing a separator in {source}"
+            )));
+        }
+        if seq[cursor..mid].contains(&SENTINEL) || seq[mid + 1..block_end].contains(&SENTINEL) {
+            return Err(Error::Index(format!(
+                "Target '{name}' contains a separator inside a strand in {source}"
             )));
         }
         offsets.push(cursor);
@@ -260,6 +264,7 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::error::Error;
+    use crate::index::sa::SENTINEL;
     use crate::index::store::TargetRegistry;
     use crate::types::Base;
 
@@ -267,7 +272,7 @@ mod tests {
         header, serialize, TargetRecord, TargetStore, FORMAT_VERSION, HEADER_LEN, SA_WIDTH,
     };
 
-    /// One target of one base: `A Gap A Gap`.
+    /// One target of one base: `A 0 A 0`.
     fn tiny_store() -> TargetStore {
         TargetStore {
             targets: vec![TargetRecord {
@@ -438,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn open_rejects_missing_separator_gap() {
+    fn open_rejects_missing_separator() {
         // Both halves separately: the mid separator, then the trailing one.
         for corrupt_idx in [1, 3] {
             let dir = tempdir().unwrap();
@@ -448,7 +453,7 @@ mod tests {
             write_forged(&path, FORMAT_VERSION, &store);
 
             assert!(
-                open_err(&path).contains("missing a separator Gap"),
+                open_err(&path).contains("missing a separator"),
                 "byte {corrupt_idx} was accepted"
             );
         }
@@ -477,7 +482,7 @@ mod tests {
         assert!(open_err(&path).contains("exceeds the indexed sequence"));
     }
 
-    /// Bounds are enforced at read time by the clamp in `base_unchecked`, so
+    /// Bounds are enforced at read time by the clamp in `symbol_unchecked`, so
     /// opening must not pay an O(n) scan of the suffix array to prove it.
     #[test]
     fn open_tolerates_out_of_range_suffix_position() {
@@ -492,7 +497,7 @@ mod tests {
         let suffixes = registry.view().suffixes();
         assert_eq!(suffixes.suffix_positions(0..1), &[past_end]);
         // SAFETY: index 0 is inside the suffix array.
-        assert_eq!(unsafe { suffixes.base_unchecked(0, 0) }, Base::Gap);
+        assert_eq!(unsafe { suffixes.symbol_unchecked(0, 0) }, SENTINEL);
     }
 
     /// Disk-full and similar failures surface from the writer inside rkyv and

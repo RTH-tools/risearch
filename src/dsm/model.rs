@@ -1,11 +1,9 @@
 use crate::error::Result;
 
 use crate::dp::MAX_TRANSITION_SCORE;
-use crate::types::{Base, DsmId, Energy, BASE_COUNT};
+use crate::types::{Base, DsmId, Energy, SYMBOL_COUNT};
 
-use super::{flat_idx, DsmRegistry, DsmTable, DSM_FLAT_SIZE};
-
-const BASES: [Base; BASE_COUNT] = [Base::Gap, Base::A, Base::C, Base::G, Base::N, Base::U];
+use super::{flat_idx, for_each_cell, DsmRegistry, DsmTable, DSM_FLAT_SIZE, GAP};
 
 /// Penalty-adjusted flat scoring table for one orientation.
 ///
@@ -19,19 +17,15 @@ pub struct ScoringModel {
 
 impl ScoringModel {
     #[inline]
-    fn ext_penalty_mult(q1: Base, q2: Base, t1: Base, t2: Base) -> i32 {
-        if q2 == Base::Gap && t2 == Base::Gap {
-            0
-        } else if q2 == Base::Gap || t2 == Base::Gap {
-            1
-        } else if q1 == Base::Gap && t1 == Base::Gap {
-            if q2.pair_type(t2).is_match(true) {
-                2
-            } else {
-                0
+    fn ext_penalty_mult(q1: u8, q2: u8, t1: u8, t2: u8) -> i32 {
+        match (q2, t2) {
+            (GAP, GAP) => 0,
+            (GAP, _) | (_, GAP) => 1,
+            _ if q1 == GAP && t1 == GAP => {
+                let pair = Base::from_u8(q2).pair_type(Base::from_u8(t2));
+                2 * i32::from(pair.is_match(true))
             }
-        } else {
-            2
+            _ => 2,
         }
     }
 
@@ -44,20 +38,12 @@ impl ScoringModel {
     /// Create a new scoring model from a source table and initiation energy.
     pub fn new(source_table: &DsmTable, initiation: Energy, penalty: Energy) -> Self {
         let mut table = [0i32; DSM_FLAT_SIZE];
-        for q1 in BASES {
-            for q2 in BASES {
-                for t1 in BASES {
-                    for t2 in BASES {
-                        let idx = flat_idx(q1.as_u8(), q2.as_u8(), t1.as_u8(), t2.as_u8());
-                        let ext_penalty_mult = Self::ext_penalty_mult(q1, q2, t1, t2);
-
-                        table[idx] = source_table[q1.as_usize()][q2.as_usize()][t1.as_usize()]
-                            [t2.as_usize()]
-                            - penalty.0 * ext_penalty_mult;
-                    }
-                }
-            }
-        }
+        for_each_cell(|q1, q2, t1, t2| {
+            let score = source_table[q1][q2][t1][t2];
+            let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|rank| rank as u8);
+            let mult = Self::ext_penalty_mult(q1, q2, t1, t2);
+            table[flat_idx(q1, q2, t1, t2)] = score - penalty.0 * mult;
+        });
 
         for (i, &val) in table.iter().enumerate() {
             assert!(
@@ -85,10 +71,10 @@ impl ScoringModel {
     /// Produce a left-canonical (transposed) copy.
     pub fn transpose(&self) -> ScoringModel {
         let mut table = [0i32; DSM_FLAT_SIZE];
-        for q1 in 0..BASE_COUNT as u8 {
-            for q2 in 0..BASE_COUNT as u8 {
-                for t1 in 0..BASE_COUNT as u8 {
-                    for t2 in 0..BASE_COUNT as u8 {
+        for q1 in 0..SYMBOL_COUNT as u8 {
+            for q2 in 0..SYMBOL_COUNT as u8 {
+                for t1 in 0..SYMBOL_COUNT as u8 {
+                    for t2 in 0..SYMBOL_COUNT as u8 {
                         let dst = flat_idx(q1, q2, t1, t2);
                         let src = flat_idx(q2, q1, t2, t1);
                         table[dst] = self.table[src];
@@ -136,7 +122,7 @@ mod tests {
     use super::*;
 
     fn empty_source() -> DsmTable {
-        [[[[0; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]
+        [[[[0; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]
     }
 
     #[test]
@@ -171,15 +157,15 @@ mod tests {
         let unit = Energy::from_kcal(0.005);
         let charged = ScoringModel::new(&source, Energy::from_kcal(0.0), unit);
 
-        for query in BASES {
-            for target in BASES {
-                let expected_mult = match (query == Base::Gap, target == Base::Gap) {
-                    (true, true) => 0,
-                    (true, false) | (false, true) => 1,
-                    (false, false) => 2 * i32::from(query.pair_type(target).is_match(true)),
+        for query in 0..SYMBOL_COUNT as u8 {
+            for target in 0..SYMBOL_COUNT as u8 {
+                let expected_mult = match (Base::from_symbol(query), Base::from_symbol(target)) {
+                    (None, None) => 0,
+                    (None, Some(_)) | (Some(_), None) => 1,
+                    (Some(q), Some(t)) => 2 * i32::from(q.pair_type(t).is_match(true)),
                 };
                 assert_eq!(
-                    charged.score_bases(Base::Gap, query, Base::Gap, target),
+                    charged.score(GAP, query, GAP, target),
                     -unit.0 * expected_mult,
                     "anchor penalty for physical pair {query:?}-{target:?}"
                 );

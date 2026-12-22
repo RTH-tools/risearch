@@ -1,9 +1,9 @@
 //! Parse a user-provided long-form DSM TSV into an initiation offset and table.
 
-use super::{DsmTable, DSM_HEADER};
+use super::{for_each_cell, DsmTable, DSM_HEADER, GAP};
 use crate::dp::MAX_TRANSITION_SCORE;
 use crate::error::{Error, Result};
-use crate::types::{Base, Energy, BASE_COUNT};
+use crate::types::{Base, Energy, SYMBOL_COUNT};
 
 const UNOBSERVED_KCAL: f64 = 20.0;
 
@@ -25,7 +25,7 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
         )));
     }
 
-    let mut cells = [[[[None::<f64>; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT];
+    let mut cells = [[[[None::<f64>; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
     for (n, line) in lines {
         let row = n + 1;
         let fields: Vec<&str> = line.split('\t').collect();
@@ -35,7 +35,7 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
                 fields.len()
             )));
         };
-        let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|f| base(f, row));
+        let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|f| symbol(f, row));
         let (q1, q2, t1, t2) = (q1?, q2?, t1?, t2?);
         let dg: f64 = dg
             .parse()
@@ -46,10 +46,11 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
                 Energy(MAX_TRANSITION_SCORE as i32)
             )));
         }
-        let cell = &mut cells[q1.as_usize()][q2.as_usize()][t1.as_usize()][t2.as_usize()];
+        let cell = &mut cells[q1][q2][t1][t2];
         if cell.is_some() {
             return Err(Error::Dsm(format!(
-                "line {row}: duplicate cell {q1:?}{q2:?}/{t1:?}{t2:?}"
+                "line {row}: duplicate cell {}{}/{}{}",
+                fields[0], fields[1], fields[2], fields[3]
             )));
         }
         *cell = Some(dg);
@@ -70,7 +71,7 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
     }
     let offset = peak * 2.0 + 1.0;
 
-    let mut table = [[[[0i32; BASE_COUNT]; BASE_COUNT]; BASE_COUNT]; BASE_COUNT];
+    let mut table = [[[[0i32; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
     let mut err = None;
     for_each_cell(|q1, q2, t1, t2| {
         let val = match cells[q1][q2][t1][t2] {
@@ -91,32 +92,25 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
     Ok((Energy::try_from(offset).map_err(Error::Dsm)?, table))
 }
 
-fn base(field: &str, row: usize) -> Result<Base> {
+fn symbol(field: &str, row: usize) -> Result<usize> {
+    if field == "-" {
+        return Ok(GAP as usize);
+    }
     let mut chars = field.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => Base::try_from(c).map_err(|e| Error::Dsm(format!("line {row}: {e}"))),
+        (Some(c), None) => Base::try_from(c)
+            .map(Base::as_usize)
+            .map_err(|e| Error::Dsm(format!("line {row}: {e}"))),
         _ => Err(Error::Dsm(format!("line {row}: invalid base '{field}'"))),
     }
 }
 
 /// Helix initiation: both dinucleotides are `X-` or both are `-X`.
 fn is_init(q1: usize, q2: usize, t1: usize, t2: usize) -> bool {
-    let gap = Base::Gap.as_usize();
+    let gap = GAP as usize;
     let lead = q1 != gap && q2 == gap && t1 != gap && t2 == gap;
     let trail = q1 == gap && q2 != gap && t1 == gap && t2 != gap;
     lead || trail
-}
-
-fn for_each_cell(mut f: impl FnMut(usize, usize, usize, usize)) {
-    for q1 in 0..BASE_COUNT {
-        for q2 in 0..BASE_COUNT {
-            for t1 in 0..BASE_COUNT {
-                for t2 in 0..BASE_COUNT {
-                    f(q1, q2, t1, t2);
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
