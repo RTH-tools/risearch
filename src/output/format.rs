@@ -86,11 +86,11 @@ fn write_base_fields(
     t_name: &str,
 ) {
     row.field(q_name.as_bytes());
-    row.field(itoa.format(hit.q_range.start + 1).as_bytes());
-    row.field(itoa.format(hit.q_range.end).as_bytes());
+    row.field(itoa.format(hit.query_range.start + 1).as_bytes());
+    row.field(itoa.format(hit.query_range.end).as_bytes());
     row.field(t_name.as_bytes());
-    row.field(itoa.format(hit.t_range.start + 1).as_bytes());
-    row.field(itoa.format(hit.t_range.end).as_bytes());
+    row.field(itoa.format(hit.target_range.start + 1).as_bytes());
+    row.field(itoa.format(hit.target_range.end).as_bytes());
     row.field(&[char::from(hit.strand) as u8]);
     row.field_with(|buf| append_score_2dp(buf, itoa, hit.energy.to_kcal()));
 }
@@ -195,8 +195,8 @@ mod tests {
         let hit = SearchHit {
             query_idx: 0,
             target_idx: 0,
-            q_range: 2..9,
-            t_range: 10..17,
+            query_range: 2..9,
+            target_range: 10..17,
             strand: Strand::Reverse,
             energy: Energy::from_kcal(-12.34),
             alignment: Some(Box::new(alignment)),
@@ -214,8 +214,8 @@ mod tests {
         let hit = SearchHit {
             query_idx: 0,
             target_idx: 0,
-            q_range: 0..2,
-            t_range: 2..4,
+            query_range: 0..2,
+            target_range: 2..4,
             strand: Strand::Reverse,
             energy: Energy::from_kcal(0.0),
             alignment: None,
@@ -256,8 +256,8 @@ mod tests {
         let hit = SearchHit {
             query_idx: 0,
             target_idx: 0,
-            q_range: 2..9,
-            t_range: 10..17,
+            query_range: 2..9,
+            target_range: 10..17,
             strand: Strand::Reverse,
             energy: Energy::from_kcal(-12.34),
             alignment: Some(Box::new(alignment)),

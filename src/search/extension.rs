@@ -9,8 +9,8 @@ use crate::types::{Base, Energy};
 
 /// Target range is in the physical duplex frame; FASTA conversion is the caller's job.
 pub(super) struct SeedExtension {
-    pub(super) q_range: Range<usize>,
-    pub(super) t_range: Range<usize>,
+    pub(super) query_range: Range<usize>,
+    pub(super) target_range: Range<usize>,
     pub(super) energy: Energy,
 }
 
@@ -66,8 +66,8 @@ impl ExtensionEngine {
 
         debug_assert!(left.q_idx <= qr.start);
         debug_assert!(left.t_idx <= tr.start);
-        let q_range = qr.start - left.q_idx..qr.end + right.q_idx;
-        let t_range = tr.start - left.t_idx..tr.end + right.t_idx;
+        let query_range = qr.start - left.q_idx..qr.end + right.q_idx;
+        let target_range = tr.start - left.t_idx..tr.end + right.t_idx;
         let model = &self.right.scoring;
         let score = model.ungapped_duplex_score(&query[qr], &target[tr])
             + Energy(left.score)
@@ -75,8 +75,8 @@ impl ExtensionEngine {
         let energy = model.binding_energy(score);
 
         SeedExtension {
-            q_range,
-            t_range,
+            query_range,
+            target_range,
             energy,
         }
     }
@@ -91,8 +91,8 @@ impl ExtensionEngine {
         if !self.build_alignment {
             return None;
         }
-        let query = &query[ext.q_range.clone()];
-        let target = &target[ext.t_range.clone()];
+        let query = &query[ext.query_range.clone()];
+        let target = &target[ext.target_range.clone()];
         let (left, right) = (self.left.trace(), self.right.trace());
         Some(alignment::resolve(left, right, query, target))
     }
@@ -137,7 +137,7 @@ mod tests {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
                 let mut engine = ExtensionEngine::new(Some(3), true, &model);
                 let hit = engine.extend_seed(&q, &t, &seed);
-                let extended = hit.q_range.len() == 3;
+                let extended = hit.query_range.len() == 3;
                 if penalty != 50 {
                     assert_eq!(extended, penalty == 49);
                 }
@@ -149,10 +149,10 @@ mod tests {
                         4 * penalty
                     })
                 );
-                assert_eq!(hit.q_range, hit.t_range);
+                assert_eq!(hit.query_range, hit.target_range);
                 assert_eq!(
                     engine.materialize_alignment(&q, &t, &hit).unwrap().len(),
-                    hit.q_range.len()
+                    hit.query_range.len()
                 );
             }
         }
@@ -210,11 +210,11 @@ mod tests {
                 let mut engine = ExtensionEngine::new(Some(20), true, &model);
                 let hit = engine.extend_seed(&query, &target, &seed);
                 assert_eq!(
-                    hit.q_range,
+                    hit.query_range,
                     0..query.len(),
                     "{q_row}/{t_row} seed={seed_column}"
                 );
-                assert_eq!(hit.t_range, 0..target.len());
+                assert_eq!(hit.target_range, 0..target.len());
                 let extension_penalty = penalty * (query.len() + target.len()) as i32;
                 assert_eq!(
                     hit.energy,
@@ -232,8 +232,8 @@ mod tests {
 
                 let mut seed_only = ExtensionEngine::new(Some(1), true, &model);
                 let hit = seed_only.extend_seed(&query, &target, &seed);
-                assert_eq!(hit.q_range, qs..qs + 2);
-                assert_eq!(hit.t_range, ts..ts + 2);
+                assert_eq!(hit.query_range, qs..qs + 2);
+                assert_eq!(hit.target_range, ts..ts + 2);
                 let seed_score =
                     100 + query[qs].as_usize() as i32 * 10 + target[ts + 1].as_usize() as i32;
                 assert_eq!(
@@ -257,18 +257,22 @@ mod tests {
         let free = unlimited.extend_seed(&query, &target, &seed);
         let pinned = fixed.extend_seed(&query, &target, &seed);
         assert_eq!(
-            (free.energy, free.q_range.clone(), free.t_range.clone()),
+            (
+                free.energy,
+                free.query_range.clone(),
+                free.target_range.clone()
+            ),
             (
                 pinned.energy,
-                pinned.q_range.clone(),
-                pinned.t_range.clone()
+                pinned.query_range.clone(),
+                pinned.target_range.clone()
             ),
             "unlimited must equal a window fixed to the query flank"
         );
         assert!(
-            free.t_range.len() <= query.len(),
+            free.target_range.len() <= query.len(),
             "target extent {} escaped the {}-symbol query window",
-            free.t_range.len(),
+            free.target_range.len(),
             query.len()
         );
         let free_cols = unlimited

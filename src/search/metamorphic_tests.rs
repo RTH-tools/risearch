@@ -43,8 +43,8 @@ fn hit_key(
     (
         queries[hit.query_idx as usize].0.clone(),
         targets.get_name(hit.target_idx as usize).to_string(),
-        (hit.q_range.start, hit.q_range.end),
-        (hit.t_range.start, hit.t_range.end),
+        (hit.query_range.start, hit.query_range.end),
+        (hit.target_range.start, hit.target_range.end),
         hit.strand,
         hit.energy,
         alignment_key(hit),
@@ -253,7 +253,7 @@ fn reverse_complemented_targets_mirror_named_hits(
         .into_iter()
         .map(|mut hit| {
             let len = TARGET_RECORDS[hit.target_idx as usize].1.len();
-            hit.t_range = len - hit.t_range.end..len - hit.t_range.start;
+            hit.target_range = len - hit.target_range.end..len - hit.target_range.start;
             hit.strand = match hit.strand {
                 Strand::Forward => Strand::Reverse,
                 Strand::Reverse => Strand::Forward,

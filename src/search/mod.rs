@@ -37,7 +37,7 @@ use crate::types::{Energy, Strand};
 /// One accepted interaction: a span of a query paired against a span of a target.
 ///
 /// Ranges are 0-based and half-open; the text formats print them 1-based and
-/// inclusive. `t_range` always addresses the original FASTA sequence. Internally the
+/// inclusive. `target_range` always addresses the original FASTA sequence. Internally the
 /// search uses physical duplex views ordered 3'->5' alongside the 5'->3' query;
 /// that span is converted to FASTA coordinates once when the hit is assembled.
 ///
@@ -53,9 +53,9 @@ pub struct SearchHit {
     /// Index into the target registry.
     pub target_idx: u32,
     /// Paired query span.
-    pub q_range: Range<usize>,
+    pub query_range: Range<usize>,
     /// Paired target span.
-    pub t_range: Range<usize>,
+    pub target_range: Range<usize>,
     /// Target strand the duplex lies on.
     pub strand: Strand,
     /// Free energy of the duplex.
@@ -295,8 +295,8 @@ impl SearchWorker {
             let key = (
                 hit.target_idx,
                 hit.strand,
-                hit.q_range.clone(),
-                hit.t_range.clone(),
+                hit.query_range.clone(),
+                hit.target_range.clone(),
             );
             match self.dedup.entry(key) {
                 Entry::Occupied(mut e) => {
@@ -340,16 +340,16 @@ impl SearchHit {
         targets: TargetView<'_>,
     ) -> Self {
         let SeedExtension {
-            q_range,
-            t_range,
+            query_range,
+            target_range,
             energy,
         } = ext;
 
         Self {
             query_idx: query_idx as u32,
             target_idx: seed.target_idx() as u32,
-            q_range,
-            t_range: targets.map_target_range(seed.target_idx(), seed.strand(), t_range),
+            query_range,
+            target_range: targets.map_target_range(seed.target_idx(), seed.strand(), target_range),
             strand: seed.strand(),
             energy,
             alignment,
@@ -445,10 +445,10 @@ mod tests {
             hit.query_idx,
             hit.target_idx,
             hit.strand,
-            hit.q_range.start,
-            hit.q_range.end,
-            hit.t_range.start,
-            hit.t_range.end,
+            hit.query_range.start,
+            hit.query_range.end,
+            hit.target_range.start,
+            hit.target_range.end,
         )
     }
 
@@ -598,14 +598,14 @@ mod tests {
 
         assert!(!seed_only.is_empty(), "seed-only search must produce a hit");
         assert!(
-            seed_only.iter().all(|h| h.q_range.end < N),
+            seed_only.iter().all(|h| h.query_range.end < N),
             "seed-only (`-l 0`) must stop at the mismatch, not reach the 3' end; got {:#?}",
             seed_only
         );
         assert!(
             unlimited
                 .iter()
-                .any(|h| h.q_range == (0..N) && h.energy.to_kcal() < 0.0),
+                .any(|h| h.query_range == (0..N) && h.energy.to_kcal() < 0.0),
             "unlimited extension must cross the mismatch and reach the query 3' end; got {:#?}",
             unlimited
         );
@@ -690,7 +690,8 @@ mod tests {
 
         let span = (strand, offset..offset + query.len());
         assert!(
-            hits.iter().any(|h| (h.strand, h.t_range.clone()) == span),
+            hits.iter()
+                .any(|h| (h.strand, h.target_range.clone()) == span),
             "expected {span:?}, got {hits:?}"
         );
     }
@@ -785,8 +786,8 @@ mod tests {
                     let t_end = site + length;
                     let covers_site = planted_hits.iter().any(|h| {
                         h.strand == expected_strand
-                            && h.t_range.start <= site
-                            && h.t_range.end >= t_end
+                            && h.target_range.start <= site
+                            && h.target_range.end >= t_end
                     });
                     prop_assert!(
                         covers_site,
@@ -794,7 +795,7 @@ mod tests {
                         site, t_end, expected_strand,
                         planted_hits.len(),
                         planted_hits.iter()
-                            .map(|h| (h.t_range.clone(), char::from(h.strand)))
+                            .map(|h| (h.target_range.clone(), char::from(h.strand)))
                             .collect::<Vec<_>>(),
                     );
                 }

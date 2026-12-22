@@ -77,7 +77,8 @@ impl HitSink for TextSink<'_> {
         for hit in &hits {
             let target_idx = hit.target_idx as usize;
             let target = tview.target(target_idx, hit.strand);
-            let target_range = tview.map_target_range(target_idx, hit.strand, hit.t_range.clone());
+            let target_range =
+                tview.map_target_range(target_idx, hit.strand, hit.target_range.clone());
             let t_name = self.targets.get_name(target_idx);
             format_hit_into(
                 &mut block,
@@ -125,8 +126,8 @@ mod tests {
         SearchHit {
             query_idx,
             target_idx: 0,
-            q_range: 0..4,
-            t_range: t_start..t_start + 4,
+            query_range: 0..4,
+            target_range: t_start..t_start + 4,
             strand: Strand::Forward,
             energy: Energy::from_kcal(-1.5),
             alignment: None,
