@@ -108,10 +108,12 @@ impl Base {
 
     /// Classify pairing between two bases.
     ///
-    /// Watson-Crick: A↔U, C↔G.  Wobble: G↔U.  Everything else: mismatch.
+    /// Watson-Crick: A↔U, C↔G. Wobble: G↔U. Any pair with `N` is ambiguous;
+    /// all other concrete pairs are mismatches.
     #[inline(always)]
     pub(crate) const fn pair_type(self, other: Base) -> PairType {
         match (self, other) {
+            (Base::N, _) | (_, Base::N) => PairType::Ambiguous,
             (Base::A, Base::U) | (Base::U, Base::A) | (Base::C, Base::G) | (Base::G, Base::C) => {
                 PairType::Canonical
             }
@@ -124,12 +126,14 @@ impl Base {
 /// Chemistry of a base pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PairType {
-    /// Watson-Crick: A↔U, C↔G
+    /// Watson-Crick: A↔U, C↔G.
     Canonical,
-    /// G↔U wobble
+    /// G↔U wobble.
     Wobble,
-    /// Non-pairing
+    /// Two known bases that do not pair.
     Mismatch,
+    /// At least one base is `Base::N`.
+    Ambiguous,
 }
 
 impl PairType {
@@ -139,7 +143,7 @@ impl PairType {
         match self {
             PairType::Canonical => true,
             PairType::Wobble => wobble,
-            PairType::Mismatch => false,
+            PairType::Mismatch | PairType::Ambiguous => false,
         }
     }
 }
@@ -365,7 +369,9 @@ mod tests {
     fn every_pair_classifies_by_the_literal_pairing_table() {
         for q in BASES {
             for t in BASES {
-                let expected = if CANONICAL.contains(&(q, t)) {
+                let expected = if q == Base::N || t == Base::N {
+                    PairType::Ambiguous
+                } else if CANONICAL.contains(&(q, t)) {
                     PairType::Canonical
                 } else if WOBBLE.contains(&(q, t)) {
                     PairType::Wobble
@@ -385,6 +391,8 @@ mod tests {
         assert!(PairType::Wobble.is_match(true));
         assert!(!PairType::Mismatch.is_match(false));
         assert!(!PairType::Mismatch.is_match(true));
+        assert!(!PairType::Ambiguous.is_match(false));
+        assert!(!PairType::Ambiguous.is_match(true));
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl AlignColumn {
             Self::Pair(query, target) => match query.pair_type(target) {
                 PairType::Canonical => PairClass::Canonical,
                 PairType::Wobble => PairClass::Wobble,
-                PairType::Mismatch => PairClass::Mismatch,
+                PairType::Mismatch | PairType::Ambiguous => PairClass::Mismatch,
             },
             Self::QueryBulge(_) => PairClass::QueryBulge,
             Self::TargetBulge(_) => PairClass::TargetBulge,
@@ -150,7 +150,7 @@ mod tests {
                 let expected = match q.pair_type(t) {
                     PairType::Canonical => PairClass::Canonical,
                     PairType::Wobble => PairClass::Wobble,
-                    PairType::Mismatch => PairClass::Mismatch,
+                    PairType::Mismatch | PairType::Ambiguous => PairClass::Mismatch,
                 };
                 let col = AlignColumn::Pair(q, t);
                 assert_eq!(col.class(), expected, "{q:?}-{t:?}");
