@@ -7,6 +7,7 @@
 //! ([`SeedConfig`], [`ScoreConfig`], [`ExtendConfig`]), and the bounds it
 //! enforces are the constants below.
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::dp::MAX_EXT;
@@ -188,8 +189,9 @@ impl SeedConfig {
         Ok(())
     }
 
-    /// Resolve this config's seed bounds against a specific query length.
-    pub fn resolve(&self, query_len: usize) -> Result<(usize, usize, usize)> {
+    /// Resolve this config's seed interval (0-based half-open) and minimum seed
+    /// length against a specific query length.
+    pub fn resolve(&self, query_len: usize) -> Result<(Range<usize>, usize)> {
         self.validate()?;
 
         let n = query_len as i64;
@@ -200,12 +202,12 @@ impl SeedConfig {
         // validate() guarantees: both ends or neither, one sign, start <= end, length fits.
         let (Some(start), Some(end)) = (self.seed_start, self.seed_end) else {
             let length = self.seed_length.unwrap_or(DEFAULT_SEED_LEN).min(n) as usize;
-            return Ok((1, query_len, length));
+            return Ok((0..query_len, length));
         };
-        let (s_pos, e_pos) = if start > 0 && end <= n {
-            (start as usize, end as usize)
+        let range = if start > 0 && end <= n {
+            (start - 1) as usize..end as usize
         } else if start < 0 && start >= -n {
-            ((start + 1 + n) as usize, (end + 1 + n) as usize)
+            (start + n) as usize..(end + 1 + n) as usize
         } else {
             return Err(Error::Config(
                 "Invalid seed interval: outside query bounds".into(),
@@ -214,9 +216,9 @@ impl SeedConfig {
 
         let length = match self.seed_length {
             Some(length) if length > 0 => length as usize,
-            _ => e_pos - s_pos + 1,
+            _ => range.len(),
         };
-        Ok((s_pos, e_pos, length))
+        Ok((range, length))
     }
 }
 

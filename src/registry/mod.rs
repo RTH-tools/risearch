@@ -30,10 +30,9 @@ impl Query {
         let q_len = sequence.len();
 
         // Compute seed interval once and fail early at boundary if invalid.
-        let (start1, end1, min_seed_len) = config
+        let (seed_interval, min_seed_len) = config
             .resolve(q_len)
             .map_err(|err| Error::Config(format!("Invalid seed spec for query '{id}': {err}")))?;
-        let seed_interval = (start1 - 1)..end1;
 
         Ok(Self {
             name: id,

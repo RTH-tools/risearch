@@ -34,7 +34,7 @@ mod tests {
             ..Default::default()
         };
         let res = cfg.resolve(100).expect("should normalize");
-        assert_eq!(res, (1, 100, 10));
+        assert_eq!(res, (0..100, 10));
     }
 
     #[test]
@@ -46,8 +46,8 @@ mod tests {
             ..Default::default()
         };
         let res = cfg.resolve(100).expect("should normalize");
-        // interval 10..20 inclusive -> length 11
-        assert_eq!(res, (10, 20, 11));
+        // 1-based inclusive 10..=20 -> 0-based half-open 9..20, length 11
+        assert_eq!(res, (9..20, 11));
     }
 
     #[test]
@@ -59,7 +59,7 @@ mod tests {
             ..Default::default()
         };
         let res = cfg.resolve(100).expect("should normalize");
-        assert_eq!(res, (10, 20, 5));
+        assert_eq!(res, (9..20, 5));
     }
 
     #[test]
@@ -71,7 +71,7 @@ mod tests {
             ..Default::default()
         };
         let res = cfg.resolve(100).expect("should normalize");
-        assert_eq!(res, (10, 20, 11));
+        assert_eq!(res, (9..20, 11));
     }
 
     #[test]
@@ -82,8 +82,8 @@ mod tests {
             ..Default::default()
         };
         let res = cfg.resolve(100).expect("should normalize");
-        // -5 -> 96, -1 -> 100  (1-based), length = 5
-        assert_eq!(res, (96, 100, 5));
+        // -5..=-1 on len 100 -> 0-based half-open 95..100, length 5
+        assert_eq!(res, (95..100, 5));
     }
 
     #[test]
