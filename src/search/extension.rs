@@ -24,20 +24,14 @@ pub(super) struct ExtensionEngine {
     left: GotohModel,
     right: GotohModel,
     max_window: Option<usize>,
-    build_alignment: bool,
 }
 
 impl ExtensionEngine {
-    pub(super) fn new(
-        max_window: Option<usize>,
-        build_alignment: bool,
-        model: &ScoringModel,
-    ) -> Self {
+    pub(super) fn new(max_window: Option<usize>, model: &ScoringModel) -> Self {
         Self {
             left: Gotoh::new(&model.transpose()),
             right: Gotoh::new(model),
             max_window,
-            build_alignment,
         }
     }
 
@@ -87,14 +81,11 @@ impl ExtensionEngine {
         query: &[Base],
         target: &[Base],
         ext: &SeedExtension,
-    ) -> Option<Box<[AlignColumn]>> {
-        if !self.build_alignment {
-            return None;
-        }
+    ) -> Box<[AlignColumn]> {
         let query = &query[ext.query_range.clone()];
         let target = &target[ext.target_range.clone()];
         let (left, right) = (self.left.trace(), self.right.trace());
-        Some(alignment::resolve(left, right, query, target))
+        alignment::resolve(left, right, query, target)
     }
 }
 
@@ -135,7 +126,7 @@ mod tests {
             let seed = SeedHit::new(start, 0, start, 2, crate::Strand::Forward);
             for penalty in [49, 50, 51] {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
-                let mut engine = ExtensionEngine::new(Some(3), true, &model);
+                let mut engine = ExtensionEngine::new(Some(3), &model);
                 let hit = engine.extend_seed(&q, &t, &seed);
                 let extended = hit.query_range.len() == 3;
                 if penalty != 50 {
@@ -151,7 +142,7 @@ mod tests {
                 );
                 assert_eq!(hit.query_range, hit.target_range);
                 assert_eq!(
-                    engine.materialize_alignment(&q, &t, &hit).unwrap().len(),
+                    engine.materialize_alignment(&q, &t, &hit).len(),
                     hit.query_range.len()
                 );
             }
@@ -203,7 +194,7 @@ mod tests {
             let seed = SeedHit::new(qs, 0, ts, 2, crate::Strand::Forward);
             for penalty in [0, 7] {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
-                let mut engine = ExtensionEngine::new(Some(20), true, &model);
+                let mut engine = ExtensionEngine::new(Some(20), &model);
                 let hit = engine.extend_seed(&query, &target, &seed);
                 assert_eq!(
                     hit.query_range,
@@ -216,7 +207,7 @@ mod tests {
                     hit.energy,
                     Energy(1000 - score - 11 - 17 + extension_penalty)
                 );
-                let alignment = engine.materialize_alignment(&query, &target, &hit).unwrap();
+                let alignment = engine.materialize_alignment(&query, &target, &hit);
                 assert_eq!(
                     alignment.iter().map(|c| c.query()).collect::<Vec<_>>(),
                     qcols
@@ -226,7 +217,7 @@ mod tests {
                     tcols
                 );
 
-                let mut seed_only = ExtensionEngine::new(Some(1), true, &model);
+                let mut seed_only = ExtensionEngine::new(Some(1), &model);
                 let hit = seed_only.extend_seed(&query, &target, &seed);
                 assert_eq!(hit.query_range, qs..qs + 2);
                 assert_eq!(hit.target_range, ts..ts + 2);
@@ -247,8 +238,8 @@ mod tests {
         let target = [Base::U; 200];
         let seed = SeedHit::new(1, 0, 1, 2, crate::Strand::Forward);
 
-        let mut unlimited = ExtensionEngine::new(None, true, &model);
-        let mut fixed = ExtensionEngine::new(Some(query.len()), true, &model);
+        let mut unlimited = ExtensionEngine::new(None, &model);
+        let mut fixed = ExtensionEngine::new(Some(query.len()), &model);
 
         let free = unlimited.extend_seed(&query, &target, &seed);
         let pinned = fixed.extend_seed(&query, &target, &seed);
@@ -271,12 +262,8 @@ mod tests {
             free.target_range.len(),
             query.len()
         );
-        let free_cols = unlimited
-            .materialize_alignment(&query, &target, &free)
-            .unwrap();
-        let pinned_cols = fixed
-            .materialize_alignment(&query, &target, &pinned)
-            .unwrap();
+        let free_cols = unlimited.materialize_alignment(&query, &target, &free);
+        let pinned_cols = fixed.materialize_alignment(&query, &target, &pinned);
         assert_eq!(free_cols.len(), pinned_cols.len());
     }
 }

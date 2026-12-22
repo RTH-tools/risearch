@@ -18,19 +18,18 @@ use crate::error::{Error, Result};
 use log::info;
 use rayon::prelude::*;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::ops::Range;
 use std::sync::Mutex;
 
-use self::extension::{ExtensionEngine, SeedExtension};
+use self::extension::ExtensionEngine;
 use crate::alignment::{fingerprint_symbols, AlignColumn};
 use crate::config::{SearchConfig, MAX_EXTENSION};
 use crate::dp::MAX_EXT;
 use crate::dsm::ScoringModel;
 use crate::index::store::TargetRegistry;
-use crate::index::view::TargetView;
 use crate::registry::QueryRegistry;
-use crate::seed::{SeedHit, SeedingEngine};
+use crate::seed::SeedingEngine;
 use crate::seq::Sequence;
 use crate::types::{Energy, Strand};
 
@@ -121,9 +120,8 @@ impl HitSink for VecSink {
 /// per-query state and dedup tables plus whatever the sink retains, not by the
 /// total hit count.
 ///
-/// Queries arrive at the sink in completion order, and hits within a query in
-/// `HashMap` order, so nothing about the output order is stable across runs. The
-/// hit *set* is. Callers needing an order must sort.
+/// Queries arrive at the sink in completion order. Callers needing a fixed
+/// order must sort.
 ///
 /// `queries` are `(name, sequence)` records, e.g. from
 /// [`read_sequences`](crate::fastx::read_sequences), which guarantees what is
@@ -232,17 +230,13 @@ fn log_search_banner(queries: &QueryRegistry, targets: &TargetRegistry, opts: &S
 /// What one rayon job reuses from query to query.
 struct SearchWorker {
     extension: ExtensionEngine,
-    dedup: HashMap<(u32, Strand, Range<usize>, Range<usize>), SearchHit>,
+    dedup: HashMap<(u32, Strand, Range<usize>, Range<usize>), usize>,
 }
 
 impl SearchWorker {
     fn new(opts: &SearchConfig, model: &ScoringModel) -> Self {
         Self {
-            extension: ExtensionEngine::new(
-                opts.extend.max_window(),
-                opts.extend.build_alignment,
-                model,
-            ),
+            extension: ExtensionEngine::new(opts.extend.max_window(), model),
             dedup: HashMap::new(),
         }
     }
@@ -258,51 +252,68 @@ impl SearchWorker {
         let query = ctx.queries[query_idx].sequence();
 
         // Loop-invariant: rebuilding it per seed re-enters the rkyv root twice.
-        let tview = ctx.targets.view();
+        let targets = ctx.targets.view();
         let mut hits = Vec::new();
+        self.dedup.clear();
+
         engine.seed_query(query_idx, &opts.seed, |seed| {
-            let target = tview.target(seed.target_idx(), seed.strand());
-
+            let (target_idx, strand) = (seed.target_idx(), seed.strand());
+            let target = targets.target(target_idx, strand);
             let ext = self.extension.extend_seed(query, target, &seed);
-
-            if ext.energy <= opts.filter.delta_g {
-                let alignment = self.extension.materialize_alignment(query, target, &ext);
-                hits.push(SearchHit::new(query_idx, &seed, ext, alignment, tview));
+            if ext.energy > opts.filter.delta_g {
+                return;
             }
-        })?;
-        // Dedup is exact per query: every box-mate of `query_idx` is in `hits`.
-        Ok(if opts.filter.no_dedup {
-            hits
-        } else {
-            self.dedup_hits(hits)
-        })
-    }
 
-    /// Collapse hits sharing a bounding box (target, strand and extended span) to
-    /// the single best one under [`SearchHit::cmp`]. Caller guarantees all hits
-    /// belong to one query, so this is globally exact for that query.
-    fn dedup_hits(&mut self, hits: Vec<SearchHit>) -> Vec<SearchHit> {
-        use std::collections::hash_map::Entry;
-        self.dedup.reserve(hits.len());
-        for hit in hits {
+            let target_range =
+                targets.map_target_range(target_idx, strand, ext.target_range.clone());
+            let mut make_hit = || {
+                let alignment = opts
+                    .extend
+                    .build_alignment
+                    .then(|| self.extension.materialize_alignment(query, target, &ext));
+                SearchHit {
+                    query_idx: query_idx as u32,
+                    target_idx: target_idx as u32,
+                    query_range: ext.query_range.clone(),
+                    target_range: target_range.clone(),
+                    strand,
+                    energy: ext.energy,
+                    alignment,
+                }
+            };
+
+            if opts.filter.no_dedup {
+                hits.push(make_hit());
+                return;
+            }
+
             let key = (
-                hit.target_idx,
-                hit.strand,
-                hit.query_range.clone(),
-                hit.target_range.clone(),
+                target_idx as u32,
+                strand,
+                ext.query_range.clone(),
+                target_range.clone(),
             );
             match self.dedup.entry(key) {
-                Entry::Occupied(mut e) => {
-                    if hit.cmp(e.get()).is_lt() {
-                        e.insert(hit);
+                Entry::Vacant(slot) => {
+                    slot.insert(hits.len());
+                    hits.push(make_hit());
+                }
+                Entry::Occupied(slot) => {
+                    let existing = &mut hits[*slot.get()];
+                    if ext.energy > existing.energy
+                        || (ext.energy == existing.energy && !opts.extend.build_alignment)
+                    {
+                        return;
+                    }
+                    let hit = make_hit();
+                    if hit.cmp(existing).is_lt() {
+                        *existing = hit;
                     }
                 }
-                Entry::Vacant(e) => {
-                    e.insert(hit);
-                }
             }
-        }
-        self.dedup.drain().map(|(_, hit)| hit).collect()
+        })?;
+
+        Ok(hits)
     }
 }
 
@@ -321,32 +332,6 @@ impl SearchHit {
                 (Some(_), None) => Ordering::Greater,
             }
         })
-    }
-
-    /// Convert the extension's duplex-frame target span to FASTA coordinates and
-    /// record the hit.
-    fn new(
-        query_idx: usize,
-        seed: &SeedHit,
-        ext: SeedExtension,
-        alignment: Option<Box<[AlignColumn]>>,
-        targets: TargetView<'_>,
-    ) -> Self {
-        let SeedExtension {
-            query_range,
-            target_range,
-            energy,
-        } = ext;
-
-        Self {
-            query_idx: query_idx as u32,
-            target_idx: seed.target_idx() as u32,
-            query_range,
-            target_range: targets.map_target_range(seed.target_idx(), seed.strand(), target_range),
-            strand: seed.strand(),
-            energy,
-            alignment,
-        }
     }
 }
 
