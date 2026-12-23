@@ -1,12 +1,10 @@
 //! Duplex alignment columns and the characters they are written with.
 //!
-//! Traceback steps resolve into a run of [`AlignColumn`]s in physical duplex
-//! order.
+//! An alignment is a run of [`AlignColumn`]s in physical duplex order.
 
-use crate::dp::TraceOp;
 use crate::types::{Base, PairType};
 
-/// One resolved alignment column in physical duplex order.
+/// One alignment column in physical duplex order.
 ///
 /// The order is arbitrary but fixed; deduplication settles exact ties with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,57 +69,9 @@ impl AlignColumn {
     }
 }
 
-/// Resolve a duplex from its two flank tracebacks and the spans they sit in.
-///
-/// Each flank's steps run from its outer end inward, as a traceback emits them.
-/// What neither flank consumes is the ungapped seed between them.
-pub(crate) fn resolve(
-    left: &[TraceOp],
-    right: &[TraceOp],
-    query: &[Base],
-    target: &[Base],
-) -> Box<[AlignColumn]> {
-    let in_query = |steps: &[TraceOp]| steps.iter().filter(|&&s| s != TraceOp::GapT).count();
-    let seed_len = query.len() - in_query(left) - in_query(right);
-    let seed = std::iter::repeat_n(&TraceOp::Match, seed_len);
-    let (mut q, mut t) = (query.iter().copied(), target.iter().copied());
-    left.iter()
-        .chain(seed)
-        .chain(right.iter().rev())
-        .map(|step| match step {
-            TraceOp::Match => AlignColumn::Pair(q.next().unwrap(), t.next().unwrap()),
-            TraceOp::GapQ => AlignColumn::QueryBulge(q.next().unwrap()),
-            TraceOp::GapT => AlignColumn::TargetBulge(t.next().unwrap()),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolve_places_each_flank_outside_the_seed() {
-        use TraceOp::{GapQ, GapT, Match};
-        // ACA GU -C
-        // UG- CA GG
-        let query = [Base::A, Base::C, Base::A, Base::G, Base::U, Base::C];
-        let target = [Base::U, Base::G, Base::C, Base::A, Base::G, Base::G];
-        let (left, right) = ([Match, Match, GapQ], [Match, GapT]);
-
-        assert_eq!(
-            *resolve(&left, &right, &query, &target),
-            [
-                AlignColumn::Pair(Base::A, Base::U),
-                AlignColumn::Pair(Base::C, Base::G),
-                AlignColumn::QueryBulge(Base::A),
-                AlignColumn::Pair(Base::G, Base::C),
-                AlignColumn::Pair(Base::U, Base::A),
-                AlignColumn::TargetBulge(Base::G),
-                AlignColumn::Pair(Base::C, Base::G),
-            ]
-        );
-    }
 
     #[test]
     fn a_column_gives_its_bases_letter_and_connector() {

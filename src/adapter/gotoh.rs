@@ -1,9 +1,38 @@
+use crate::alignment::AlignColumn;
 use crate::dp::gotoh::Gotoh;
 use crate::dp::scoring::{GotohRowProfile, GotohScoring};
+use crate::dp::BestScore;
 use crate::dsm::{flat_idx, ScoringModel, GAP};
+use crate::types::Base;
 
 /// Type alias for a Gotoh engine powered by the standard scoring model.
 pub type GotohModel = Gotoh<ScoringModel>;
+
+impl GotohModel {
+    /// [`Gotoh::extend`] over bases. Both windows start with the anchor pair.
+    pub(crate) fn extend_bases<'a>(
+        &mut self,
+        query: impl Iterator<Item = &'a Base>,
+        target: impl Iterator<Item = &'a Base>,
+    ) -> BestScore {
+        self.extend(
+            query.map(|base| base.as_u8()),
+            target.map(|base| base.as_u8()),
+        )
+    }
+
+    /// Alignment columns of the last pass, outermost first and without the anchor.
+    pub(crate) fn columns(&mut self) -> impl DoubleEndedIterator<Item = AlignColumn> + '_ {
+        self.trace().iter().map(|&(query, target)| {
+            match (query.map(Base::from_u8), target.map(Base::from_u8)) {
+                (Some(query), Some(target)) => AlignColumn::Pair(query, target),
+                (Some(query), None) => AlignColumn::QueryBulge(query),
+                (None, Some(target)) => AlignColumn::TargetBulge(target),
+                (None, None) => unreachable!("a column holds at least one symbol"),
+            }
+        })
+    }
+}
 
 /// Row-local symbol lookup into the standard flat scoring table.
 ///
@@ -153,7 +182,28 @@ impl GotohScoring for ScoringModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Base, Energy};
+    use crate::types::Energy;
+
+    #[test]
+    fn columns_are_pairs_or_bulges_from_the_outside_in() {
+        use AlignColumn::{Pair, QueryBulge, TargetBulge};
+        use Base::{A, C, G, U};
+        let rank = Base::as_usize;
+        let mut table = [[[[-100_000; 6]; 6]; 6]; 6];
+        table[rank(A)][0][rank(U)][0] = 0;
+        table[rank(G)][0][rank(C)][0] = 0;
+        // ACG over U-C, and A-G over UAC.
+        table[rank(A)][rank(C)][rank(U)][0] = 100;
+        table[rank(C)][rank(G)][0][rank(C)] = 100;
+        table[rank(A)][0][rank(U)][rank(A)] = 100;
+        table[0][rank(G)][rank(A)][rank(C)] = 100;
+        let mut engine = GotohModel::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
+
+        engine.extend_bases([A, C, G].iter(), [U, C].iter());
+        assert!(engine.columns().eq([Pair(G, C), QueryBulge(C)]));
+        engine.extend_bases([A, G].iter(), [U, A, C].iter());
+        assert!(engine.columns().eq([Pair(G, C), TargetBulge(A)]));
+    }
 
     // Decimal positions make every tensor coordinate distinguishable. The
     // expected index order never goes through flat_idx or ScoringModel::score.

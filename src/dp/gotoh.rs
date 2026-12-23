@@ -6,8 +6,8 @@
 //! - `GapQ`: consume one symbol from `q`
 //! - `GapT`: consume one symbol from `t`
 //!
-//! `M` covers every diagonal transition. The caller interprets the symbols and
-//! the recovered state path.
+//! `M` covers every diagonal transition. The caller interprets the symbols; the
+//! states stay in here.
 //!
 //! # Index safety
 //!
@@ -17,11 +17,27 @@
 use crate::dp::scoring::GotohScoring;
 use log::trace;
 
-use super::{is_valid_score, BestScore, Scratch, TraceOp, MAX_EXT, NEG_INF};
+use super::{is_valid_score, BestScore, Scratch, MAX_EXT, NEG_INF};
+
+/// The state a traceback is in.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    Match,
+    GapQ,
+    GapT,
+}
 
 #[inline(always)]
 fn is_transition(val: i32, pred: i32, score: i32) -> bool {
     is_valid_score(pred) && val == pred + score
+}
+
+/// The first state in `from` whose score and transition add up to `val`.
+#[inline(always)]
+fn predecessor<const N: usize>(val: i32, from: [(State, i32, i32); N]) -> Option<State> {
+    from.into_iter()
+        .find(|&(_, pred, score)| is_transition(val, pred, score))
+        .map(|(state, ..)| state)
 }
 
 /// A Gotoh 3-state DP engine with the work memory of its last pass.
@@ -32,7 +48,7 @@ pub struct Gotoh<S: GotohScoring> {
     pub(crate) scoring: S,
     pub(super) scratch: Scratch,
     best: BestScore,
-    steps: Vec<TraceOp>,
+    columns: Vec<(Option<u8>, Option<u8>)>,
 }
 
 impl<S: GotohScoring> Gotoh<S> {
@@ -48,7 +64,7 @@ impl<S: GotohScoring> Gotoh<S> {
             scoring: scoring.clone(),
             scratch: Scratch::default(),
             best: BestScore::new(0),
-            steps: Vec::new(),
+            columns: Vec::new(),
         }
     }
 
@@ -102,98 +118,68 @@ impl<S: GotohScoring> Gotoh<S> {
         self.best
     }
 
-    /// Walk the grid of the last pass backward from its best cell and return the
-    /// state-transition path, endpoint first.
-    pub(crate) fn trace(&mut self) -> &[TraceOp] {
+    /// Walk the grid of the last pass backward from its best cell and return what
+    /// it lined up, endpoint first and without the anchor.
+    ///
+    /// A column holds a `q` and a `t` symbol, or `None` on the side with a gap.
+    pub(crate) fn trace(&mut self) -> &[(Option<u8>, Option<u8>)] {
         let (scoring, best) = (&self.scoring, self.best);
         let Scratch { grid, q, t } = &self.scratch;
-        let steps = &mut self.steps;
-        steps.clear();
+        let columns = &mut self.columns;
+        columns.clear();
         // The position is what is left of each window.
         let (Some(mut q), Some(mut t)) = (q.get(..=best.q_idx), t.get(..=best.t_idx)) else {
-            return steps;
+            return columns;
         };
-        let mut state = TraceOp::Match;
+        let mut state = State::Match;
 
-        while q.len() > 1 || t.len() > 1 {
+        loop {
             let (i, j) = (q.len() - 1, t.len() - 1);
-            state = match (state, q, t) {
-                (TraceOp::Match, &[.., qi_prev, qi], &[.., tj_prev, tj]) => {
-                    let c = grid.get(i, j);
+            let cell = grid.get(i, j);
+            let (column, previous) = match (state, q, t) {
+                (State::Match, &[.., qp, qc], &[.., tp, tc]) => {
                     let diag = grid.get(i - 1, j - 1);
-
-                    steps.push(TraceOp::Match);
-
-                    let r#match = scoring.r#match(qi_prev, qi, tj_prev, tj);
-                    let close_query_gap = scoring.close_query_gap(qi_prev, qi, tj);
-                    let close_target_gap = scoring.close_target_gap(qi, tj_prev, tj);
-
                     (q, t) = (&q[..i], &t[..j]);
-
-                    if is_transition(c.m, diag.m, r#match) {
-                        TraceOp::Match
-                    } else if is_transition(c.m, diag.gap_q, close_query_gap) {
-                        TraceOp::GapQ
-                    } else if is_transition(c.m, diag.gap_t, close_target_gap) {
-                        TraceOp::GapT
-                    } else {
-                        debug_assert!(
-                            false,
-                            "traceback: no valid predecessor at ({i},{j}) in Match state"
-                        );
-                        break;
-                    }
+                    let from = [
+                        (State::Match, diag.m, scoring.r#match(qp, qc, tp, tc)),
+                        (State::GapQ, diag.gap_q, scoring.close_query_gap(qp, qc, tc)),
+                        (
+                            State::GapT,
+                            diag.gap_t,
+                            scoring.close_target_gap(qc, tp, tc),
+                        ),
+                    ];
+                    ((Some(qc), Some(tc)), predecessor(cell.m, from))
                 }
-                (TraceOp::GapQ, &[.., qi_prev, qi], &[.., tj]) => {
-                    let c = grid.get(i, j);
+                (State::GapQ, &[.., qp, qc], &[.., tc]) => {
                     let up = grid.get(i - 1, j);
-
-                    steps.push(TraceOp::GapQ);
-
-                    let open_query_gap = scoring.open_query_gap(qi_prev, qi, tj);
-                    let extend_query_gap = scoring.extend_query_gap(qi_prev, qi);
-
                     q = &q[..i];
-
-                    if is_transition(c.gap_q, up.m, open_query_gap) {
-                        TraceOp::Match
-                    } else if is_transition(c.gap_q, up.gap_q, extend_query_gap) {
-                        TraceOp::GapQ
-                    } else {
-                        debug_assert!(
-                            false,
-                            "traceback: no valid predecessor at ({i},{j}) in GapQ state"
-                        );
-                        break;
-                    }
+                    let from = [
+                        (State::Match, up.m, scoring.open_query_gap(qp, qc, tc)),
+                        (State::GapQ, up.gap_q, scoring.extend_query_gap(qp, qc)),
+                    ];
+                    ((Some(qc), None), predecessor(cell.gap_q, from))
                 }
-                (TraceOp::GapT, &[.., qi], &[.., tj_prev, tj]) => {
-                    let c = grid.get(i, j);
+                (State::GapT, &[.., qc], &[.., tp, tc]) => {
                     let left = grid.get(i, j - 1);
-
-                    steps.push(TraceOp::GapT);
-
-                    let open_target_gap = scoring.open_target_gap(qi, tj_prev, tj);
-                    let extend_target_gap = scoring.extend_target_gap(tj_prev, tj);
-
                     t = &t[..j];
-
-                    if is_transition(c.gap_t, left.m, open_target_gap) {
-                        TraceOp::Match
-                    } else if is_transition(c.gap_t, left.gap_t, extend_target_gap) {
-                        TraceOp::GapT
-                    } else {
-                        debug_assert!(
-                            false,
-                            "traceback: no valid predecessor at ({i},{j}) in GapT state"
-                        );
-                        break;
-                    }
+                    let from = [
+                        (State::Match, left.m, scoring.open_target_gap(qc, tp, tc)),
+                        (State::GapT, left.gap_t, scoring.extend_target_gap(tp, tc)),
+                    ];
+                    ((None, Some(tc)), predecessor(cell.gap_t, from))
                 }
+                // Only the anchor is left.
                 _ => break,
             };
+            columns.push(column);
+            let Some(previous) = previous else {
+                debug_assert!(false, "no predecessor of {state:?} at ({i},{j})");
+                break;
+            };
+            state = previous;
         }
-        steps
+        columns
     }
 }
 

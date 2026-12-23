@@ -26,7 +26,7 @@
 //! production exactly: predecessor priority PAIRED -> QUERY_ONLY -> TARGET_ONLY,
 //! and first-seen optimal endpoint in row-major order.
 
-use super::{gotoh::Gotoh, DpGrid, TraceOp, MAX_EXT};
+use super::{gotoh::Gotoh, DpGrid, MAX_EXT};
 use crate::dsm::{DsmTable, ScoringModel};
 use crate::types::{Base, Energy};
 
@@ -105,7 +105,11 @@ fn naive_gotoh(
     query: &[u8],
     target: &[u8],
     table: &DsmTable,
-) -> (NaiveGrid, (i64, usize, usize), Vec<TraceOp>) {
+) -> (
+    NaiveGrid,
+    (i64, usize, usize),
+    Vec<(Option<u8>, Option<u8>)>,
+) {
     let mut scores = vec![vec![[None; 3]; target.len()]; query.len()];
     let mut preds = vec![vec![[None::<usize>; 3]; target.len()]; query.len()];
 
@@ -241,18 +245,19 @@ fn naive_gotoh(
             Some(s) => s,
             None => break,
         };
+        let (q, t) = (query[i], target[j]);
         match state {
             PAIRED => {
-                trace.push(TraceOp::Match);
+                trace.push((Some(q), Some(t)));
                 i -= 1;
                 j -= 1;
             }
             QUERY_ONLY => {
-                trace.push(TraceOp::GapQ);
+                trace.push((Some(q), None));
                 i -= 1;
             }
             TARGET_ONLY => {
-                trace.push(TraceOp::GapT);
+                trace.push((None, Some(t)));
                 j -= 1;
             }
             _ => unreachable!(),
@@ -404,7 +409,7 @@ fn assert_trace_matches_reference(
     engine: &mut Gotoh<ScoringModel>,
     query: &[u8],
     target: &[u8],
-    expected_trace: &[TraceOp],
+    expected_trace: &[(Option<u8>, Option<u8>)],
 ) {
     assert_eq!(
         engine.trace(),
@@ -421,7 +426,7 @@ fn assert_extension_matches(
     engine: &mut Gotoh<ScoringModel>,
     reference: &[Vec<[Option<i64>; 3]>],
     expected: (i64, usize, usize),
-    expected_trace: &[TraceOp],
+    expected_trace: &[(Option<u8>, Option<u8>)],
 ) -> super::BestScore {
     let best = engine.extend(query.iter().copied(), target.iter().copied());
     assert_grid_matches_reference(query, target, reference, &engine.scratch.grid);

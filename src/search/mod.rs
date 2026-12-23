@@ -233,7 +233,7 @@ impl<'a> SearchWorker<'a> {
                 let alignment = opts
                     .extend
                     .build_alignment
-                    .then(|| self.extension.materialize_alignment(query, target, &ext));
+                    .then(|| self.extension.materialize_alignment(query, target, &seed));
                 let (target_idx, strand, target_range) = targets.locate(ext.target_range.clone());
                 SearchHit {
                     query_idx: query_idx as u32,

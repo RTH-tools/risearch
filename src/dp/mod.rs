@@ -2,7 +2,7 @@
 //!
 //! A window arrives as dense `u8` ranks in DP order, every transition score
 //! comes from a [`GotohScoring`] implementation, and results are plain `i32`.
-//! What symbols and traces mean is up to the caller.
+//! What symbols mean is up to the caller.
 
 mod core;
 pub mod gotoh;
@@ -18,19 +18,6 @@ use std::cmp::max;
 ///
 /// The NEG_INF drift proof below is only valid within this bound.
 pub(crate) const MAX_EXT: usize = 256;
-
-/// One step in a Gotoh traceback, named for the active DP state.
-///
-/// The variants specify only coordinate consumption:
-/// - `Match`: one symbol from each input
-/// - `GapQ`: one symbol from `q`
-/// - `GapT`: one symbol from `t`
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TraceOp {
-    Match,
-    GapQ,
-    GapT,
-}
 
 /// Negative infinity for the (max, +) semiring over DP scores.
 ///
