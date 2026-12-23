@@ -201,37 +201,24 @@ impl TargetIndex {
         }
     }
 
-    /// Physical target strand in duplex-column order (`R(T)` for Forward, `C(T)` for Reverse).
-    #[inline]
-    pub(crate) fn target(&self, target_idx: usize, strand: Strand) -> &[Base] {
+    /// Resolve a stored range to its target, strand and FASTA range.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is not inside one strand.
+    pub(crate) fn locate(&self, stored: Range<usize>) -> (usize, Strand, Range<usize>) {
         let offsets = self.offsets();
-        let shift = match strand {
-            Strand::Forward => 0,
-            Strand::Reverse => offsets[offsets.len() - 1],
+        let half = offsets[offsets.len() - 1];
+        let (strand, pos) = if stored.start < half {
+            (Strand::Forward, stored.start)
+        } else {
+            (Strand::Reverse, stored.start - half)
         };
-        // The span leaves out the trailing sentinel.
-        let span = offsets[target_idx] + shift..offsets[target_idx + 1] - 1 + shift;
-        let bytes = &self.view().sequence()[span];
-        // SAFETY: `build` writes only `Base` ranks (`1..=5`) inside target spans,
-        // `ArchivedOwnedIndex::verify` bounds every byte to `0..=5` and rejects
-        // `SENTINEL` (`0`) inside every target span.
-        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Base>(), bytes.len()) }
-    }
-
-    /// Convert a target range between duplex-view and FASTA coordinates (mirrors Forward, keeps Reverse).
-    #[inline]
-    pub(crate) fn switch_frame(
-        &self,
-        target_idx: usize,
-        strand: Strand,
-        range: Range<usize>,
-    ) -> Range<usize> {
-        let target_len = self.target(target_idx, strand).len();
-        debug_assert!(range.start <= range.end && range.end <= target_len);
-        match strand {
-            Strand::Forward => target_len - range.end..target_len - range.start,
-            Strand::Reverse => range,
-        }
+        let target_idx = offsets[1..].partition_point(|&next| next <= pos);
+        let range = self.strand_range(target_idx, strand);
+        assert!(stored.end <= range.end, "range is not inside one strand");
+        let local = stored.start - range.start..stored.end - range.start;
+        (target_idx, strand, mirror(strand, range.len(), local))
     }
 
     /// Up to `max_len` bases on either side of a FASTA range, read outward from it.
@@ -248,39 +235,26 @@ impl TargetIndex {
         impl Iterator<Item = Base> + '_,
         impl Iterator<Item = Base> + '_,
     ) {
-        let range = self.switch_frame(target_idx, strand, fasta);
-        let bases = self.target(target_idx, strand);
-        let (before, after) = (&bases[..range.start], &bases[range.end..]);
+        let range = self.strand_range(target_idx, strand);
+        let local = mirror(strand, range.len(), fasta);
+        let view = self.view();
+        let five_prime = view.bases_from(range.start + local.end, max_len);
+        let three_prime = view.bases_until(range.start + local.start, max_len);
         (
-            after.iter().copied().take(max_len),
-            before.iter().rev().copied().take(max_len),
+            five_prime.iter().copied(),
+            three_prime.iter().rev().copied(),
         )
     }
 
-    /// Map a global sequence position to `(target_idx, strand, local_start)`.
-    ///
-    /// Returns `None` if it falls on a sentinel, out of bounds, or has fewer than
-    /// `span_len` bases left before the next sentinel.
+    /// Stored range of one strand, without its trailing sentinel.
     #[inline]
-    pub(crate) fn locate(
-        &self,
-        global_pos: usize,
-        span_len: usize,
-    ) -> Option<(usize, Strand, usize)> {
+    fn strand_range(&self, target_idx: usize, strand: Strand) -> Range<usize> {
         let offsets = self.offsets();
-        let half = *offsets.last()?;
-        let (strand, pos) = if global_pos < half {
-            (Strand::Forward, global_pos)
-        } else {
-            (Strand::Reverse, global_pos - half)
+        let shift = match strand {
+            Strand::Forward => 0,
+            Strand::Reverse => offsets[offsets.len() - 1],
         };
-        let target_idx = offsets[1..].partition_point(|&end| end <= pos);
-        let end = *offsets.get(target_idx + 1)? - 1;
-        (pos < end && span_len <= end - pos).then_some((
-            target_idx,
-            strand,
-            pos - offsets[target_idx],
-        ))
+        offsets[target_idx] + shift..offsets[target_idx + 1] - 1 + shift
     }
 
     /// `[0, ..., half]` (length `N + 1`), delimiting both strand halves.
@@ -301,6 +275,17 @@ impl TargetIndex {
     fn archived(mmap: &Mmap) -> &ArchivedOwnedIndex {
         // SAFETY: `open` validates the archive before constructing `Repr::Mapped`.
         unsafe { rkyv::access_unchecked::<ArchivedOwnedIndex>(&mmap[HEADER_LEN..]) }
+    }
+}
+
+/// Convert a range within one strand between stored and FASTA order.
+///
+/// Forward strands are stored reversed, and mirroring undoes itself.
+#[inline]
+fn mirror(strand: Strand, len: usize, range: Range<usize>) -> Range<usize> {
+    match strand {
+        Strand::Forward => len - range.end..len - range.start,
+        Strand::Reverse => range,
     }
 }
 
@@ -435,6 +420,7 @@ fn validate_header(bytes: &[u8], path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::ops::Range;
     use std::os::unix::fs::FileTypeExt;
     use std::path::Path;
 
@@ -545,62 +531,72 @@ mod tests {
                 mapped_view.suffix_positions(all)
             );
 
+            let half: usize = records.iter().map(|(_, seq)| seq.len() + 1).sum();
             let mut expected_offsets = vec![0];
             for (i, (id, seq)) in records.iter().enumerate() {
-                expected_offsets.push(expected_offsets.last().unwrap() + seq.len() + 1);
+                let start = *expected_offsets.last().unwrap();
+                expected_offsets.push(start + seq.len() + 1);
                 prop_assert_eq!(built.get_id(i), id.as_str());
                 prop_assert_eq!(mapped.get_id(i), id.as_str());
 
                 let expected_fwd: Vec<Base> = seq.iter().rev().copied().collect();
                 let expected_rev: Vec<Base> = seq.iter().copied().map(Base::complement).collect();
-                prop_assert_eq!(mapped.target(i, Strand::Forward), expected_fwd.as_slice());
-                prop_assert_eq!(mapped.target(i, Strand::Reverse), expected_rev.as_slice());
+                prop_assert_eq!(mapped_view.bases_from(start, usize::MAX), expected_fwd);
+                prop_assert_eq!(mapped_view.bases_from(half + start, usize::MAX), expected_rev);
 
-                let mid = seq.len() / 2;
-                let range = mid..seq.len();
-                let mirrored = mapped.switch_frame(i, Strand::Forward, range.clone());
-                prop_assert_eq!(mirrored.clone(), 0..(seq.len() - mid));
-                prop_assert_eq!(mapped.switch_frame(i, Strand::Forward, mirrored), range.clone());
-                prop_assert_eq!(mapped.switch_frame(i, Strand::Reverse, range.clone()), range);
+                let (len, mid) = (seq.len(), seq.len() / 2);
+                prop_assert_eq!(
+                    mapped.locate(start + mid..start + len),
+                    (i, Strand::Forward, 0..len - mid)
+                );
+                prop_assert_eq!(
+                    mapped.locate(half + start + mid..half + start + len),
+                    (i, Strand::Reverse, mid..len)
+                );
             }
             prop_assert_eq!(mapped.offsets(), expected_offsets.as_slice());
         }
     }
 
-    // Two targets of lengths 5 and 3 (half = 10), span_len = 2.
-    // Forward: t0 at 0..5 (sentinel 5), t1 at 6..9 (sentinel 9).
-    // Reverse: t0 at 10..15 (sentinel 15), t1 at 16..19 (sentinel 19).
-    #[rstest]
-    #[case::fwd_t0_start(0, Some((0, Strand::Forward, 0)))]
-    #[case::fwd_t0_last_fit(3, Some((0, Strand::Forward, 3)))]
-    #[case::fwd_t0_too_short(4, None)]
-    #[case::fwd_t0_sentinel(5, None)]
-    #[case::fwd_t1_start(6, Some((1, Strand::Forward, 0)))]
-    #[case::fwd_t1_last_fit(7, Some((1, Strand::Forward, 1)))]
-    #[case::fwd_t1_too_short(8, None)]
-    #[case::fwd_t1_sentinel(9, None)]
-    #[case::rev_t0_start(10, Some((0, Strand::Reverse, 0)))]
-    #[case::rev_t0_mid(12, Some((0, Strand::Reverse, 2)))]
-    #[case::rev_t0_too_short(14, None)]
-    #[case::rev_t0_sentinel(15, None)]
-    #[case::rev_t1_start(16, Some((1, Strand::Reverse, 0)))]
-    #[case::rev_t1_last_fit(17, Some((1, Strand::Reverse, 1)))]
-    #[case::rev_t1_too_short(18, None)]
-    #[case::rev_t1_sentinel(19, None)]
-    #[case::past_end(20, None)]
-    fn locate_resolves_split_strand_halves(
-        #[case] pos: usize,
-        #[case] expected: Option<(usize, Strand, usize)>,
-    ) {
-        let index = TargetIndex::build(
+    /// Two targets of lengths 5 and 3 (half = 10).
+    /// Forward: t0 at 0..5 (sentinel 5), t1 at 6..9 (sentinel 9).
+    /// Reverse: t0 at 10..15 (sentinel 15), t1 at 16..19 (sentinel 19).
+    #[fixture]
+    fn two_targets() -> TargetIndex {
+        TargetIndex::build(
             vec![
                 ("t0".into(), Sequence::from(vec![Base::A; 5])),
                 ("t1".into(), Sequence::from(vec![Base::C; 3])),
             ],
             None,
         )
-        .unwrap();
-        assert_eq!(index.locate(pos, 2), expected);
+        .unwrap()
+    }
+
+    #[rstest]
+    #[case::fwd_t0_start(0, (0, Strand::Forward, 3..5))]
+    #[case::fwd_t0_last_fit(3, (0, Strand::Forward, 0..2))]
+    #[case::fwd_t1_start(6, (1, Strand::Forward, 1..3))]
+    #[case::fwd_t1_last_fit(7, (1, Strand::Forward, 0..2))]
+    #[case::rev_t0_start(10, (0, Strand::Reverse, 0..2))]
+    #[case::rev_t0_mid(12, (0, Strand::Reverse, 2..4))]
+    #[case::rev_t1_start(16, (1, Strand::Reverse, 0..2))]
+    #[case::rev_t1_last_fit(17, (1, Strand::Reverse, 1..3))]
+    fn locate_resolves_split_strand_halves(
+        two_targets: TargetIndex,
+        #[case] start: usize,
+        #[case] expected: (usize, Strand, Range<usize>),
+    ) {
+        assert_eq!(two_targets.locate(start..start + 2), expected);
+    }
+
+    #[rstest]
+    #[should_panic]
+    fn locate_rejects_ranges_outside_one_strand(
+        two_targets: TargetIndex,
+        #[values(4, 5, 8, 9, 14, 15, 18, 19, 20)] start: usize,
+    ) {
+        two_targets.locate(start..start + 2);
     }
 
     // Around the G of AAGCU. The reverse strand reads the complement.
@@ -657,7 +653,7 @@ mod tests {
         new.write(&path).unwrap();
 
         assert_eq!(open.get_id(0), "old");
-        assert_eq!(open.target(0, Strand::Reverse).len(), 4096);
+        assert_eq!(open.view().bases_from(4097, usize::MAX).len(), 4096);
         assert_eq!(TargetIndex::open(&path).unwrap().get_id(0), "new");
     }
 
@@ -853,10 +849,11 @@ mod kani_proofs {
     ];
     static OFFSETS: [usize; 2] = [0, 5];
 
-    /// Check physical strand contents and span containment against a literal
-    /// archive layout, including positions on/beyond its separators.
+    /// Every range inside a strand resolves to its FASTA range, and the flanks of
+    /// that FASTA range are the stored bases right beside it.
     #[kani::proof]
-    fn target_geometry_preserves_bounded_ranges_and_span_lengths() {
+    #[kani::unwind(4)]
+    fn locate_and_flanks_agree_on_every_range_in_a_strand() {
         let index = TargetIndex {
             repr: Repr::Owned(OwnedIndex {
                 ids: Vec::new(),
@@ -864,35 +861,24 @@ mod kani_proofs {
                 data: IndexedSequence::from_parts(SEQUENCE.to_vec(), Vec::new()),
             }),
         };
-        assert_eq!(
-            index.target(0, Strand::Forward),
-            &[Base::C, Base::G, Base::A, Base::A]
-        );
-        assert_eq!(
-            index.target(0, Strand::Reverse),
-            &[Base::U, Base::U, Base::C, Base::G]
-        );
-
         let start: usize = kani::any();
         let end: usize = kani::any();
-        kani::assume(start <= end);
+        kani::assume(start < end);
         kani::assume(end <= 4);
-        let range = start..end;
-
-        let forward = index.switch_frame(0, Strand::Forward, range.clone());
-        assert_eq!(forward, 4 - end..4 - start);
-
-        let position: usize = kani::any();
-        let span_len: usize = kani::any();
-        kani::assume(position <= 10);
-        kani::assume(span_len >= 1 && span_len <= 5);
-        let expected = if position < 4 && span_len <= 4 - position {
-            Some((0, Strand::Forward, position))
-        } else if (5..9).contains(&position) && span_len <= 9 - position {
-            Some((0, Strand::Reverse, position - 5))
+        let (strand, strand_start, bases, fasta) = if kani::any() {
+            let bases = [Base::C, Base::G, Base::A, Base::A];
+            (Strand::Forward, 0, bases, 4 - end..4 - start)
         } else {
-            None
+            let bases = [Base::U, Base::U, Base::C, Base::G];
+            (Strand::Reverse, 5, bases, start..end)
         };
-        assert_eq!(index.locate(position, span_len), expected);
+
+        assert_eq!(
+            index.locate(strand_start + start..strand_start + end),
+            (0, strand, fasta.clone())
+        );
+        let (mut five_prime, mut three_prime) = index.flanks(0, strand, fasta, 1);
+        assert_eq!(five_prime.next(), bases.get(end).copied());
+        assert_eq!(three_prime.next(), start.checked_sub(1).map(|i| bases[i]));
     }
 }

@@ -315,9 +315,9 @@ impl ExtendConfig {
         self.max_extension == UNLIMITED_EXTENSION
     }
 
-    /// The fixed window size, or `None` for unlimited (follow the query).
-    pub fn max_window(&self) -> Option<usize> {
-        (!self.is_unlimited()).then(|| self.max_extension as usize + 1)
+    /// Most bases to add per side, or `None` for unlimited (follow the query).
+    pub fn limit(&self) -> Option<usize> {
+        (!self.is_unlimited()).then_some(self.max_extension as usize)
     }
 
     /// Check `max_extension` is the unlimited sentinel or within the DP cap.

@@ -4,74 +4,82 @@ use crate::adapter::gotoh::GotohModel;
 use crate::alignment::{self, AlignColumn};
 use crate::dp::gotoh::Gotoh;
 use crate::dsm::ScoringModel;
+use crate::index::IndexedSequenceView;
 use crate::seed::SeedHit;
 use crate::types::{Base, Energy};
 
-/// Target range is in the physical duplex frame; FASTA conversion is the caller's job.
+/// Target range addresses the stored sequence; FASTA conversion is the caller's job.
 pub(super) struct SeedExtension {
     pub(super) query_range: Range<usize>,
     pub(super) target_range: Range<usize>,
     pub(super) energy: Energy,
 }
 
-/// One DP window: at most `cap` bases, as ranks.
-fn ranks(bases: impl Iterator<Item = Base>, cap: usize) -> impl Iterator<Item = u8> {
-    bases.take(cap).map(Base::as_u8)
+/// One side's DP input: the seed's end base, then the flank read outward from it.
+fn window<'a>(
+    seed_end: Option<&'a Base>,
+    flank: impl Iterator<Item = &'a Base> + 'a,
+) -> impl Iterator<Item = u8> + 'a {
+    seed_end.into_iter().chain(flank).map(|base| base.as_u8())
 }
 
 /// Per-worker extension engine.
 pub(super) struct ExtensionEngine {
     left: GotohModel,
     right: GotohModel,
-    max_window: Option<usize>,
+    max_extension: Option<usize>,
 }
 
 impl ExtensionEngine {
-    pub(super) fn new(max_window: Option<usize>, model: &ScoringModel) -> Self {
+    /// `max_extension` bounds the bases added on each side. With `None`, a side
+    /// reads as many target bases as it has query bases.
+    pub(super) fn new(max_extension: Option<usize>, model: &ScoringModel) -> Self {
         Self {
             left: Gotoh::new(&model.transpose()),
             right: Gotoh::new(model),
-            max_window,
+            max_extension,
         }
     }
 
-    /// Extend both flanks, score the whole duplex. Left flank reversed +
-    /// transposed model; right flank forward + canonical model.
-    /// Left = lower duplex index: query 5' side, target 3' side.
-    /// Without a fixed window, both windows of a flank follow its query side.
+    /// Extend a seed to both sides and score the whole duplex.
+    ///
+    /// Left is the query's 5' side and the target's 3' side. It is read
+    /// backward, so it is scored with the transposed model.
     pub(super) fn extend_seed(
         &mut self,
         query: &[Base],
-        target: &[Base],
+        target: IndexedSequenceView<'_>,
         seed: &SeedHit,
     ) -> SeedExtension {
-        let qr = seed.query_range();
-        let tr = seed.target_range();
+        let (query_range, target_range) = (seed.query_range(), seed.target_range());
+        let query_seed = &query[query_range.clone()];
+        let target_seed = target.bases_from(target_range.start, target_range.len());
 
-        let q_left = query[..=qr.start].iter().rev().copied();
-        let t_left = target[..=tr.start].iter().rev().copied();
-        let cap = self.max_window.unwrap_or(q_left.len());
-        let left = self.left.extend(ranks(q_left, cap), ranks(t_left, cap));
+        let query_left = &query[..query_range.start];
+        let limit = self.max_extension.unwrap_or(query_left.len());
+        let target_left = target.bases_until(target_range.start, limit);
+        let left = self.left.extend(
+            window(query_seed.first(), query_left.iter().rev().take(limit)),
+            window(target_seed.first(), target_left.iter().rev()),
+        );
 
-        let q_right = query[qr.end - 1..].iter().copied();
-        let t_right = target[tr.end - 1..].iter().copied();
-        let cap = self.max_window.unwrap_or(q_right.len());
-        let right = self.right.extend(ranks(q_right, cap), ranks(t_right, cap));
+        let query_right = &query[query_range.end..];
+        let limit = self.max_extension.unwrap_or(query_right.len());
+        let target_right = target.bases_from(target_range.end, limit);
+        let right = self.right.extend(
+            window(query_seed.last(), query_right.iter().take(limit)),
+            window(target_seed.last(), target_right.iter()),
+        );
 
-        debug_assert!(left.q_idx <= qr.start);
-        debug_assert!(left.t_idx <= tr.start);
-        let query_range = qr.start - left.q_idx..qr.end + right.q_idx;
-        let target_range = tr.start - left.t_idx..tr.end + right.t_idx;
-        let model = &self.right.scoring;
-        let score = model.ungapped_duplex_score(&query[qr], &target[tr])
+        let scoring = &self.right.scoring;
+        let score = scoring.ungapped_duplex_score(query_seed, target_seed)
             + Energy(left.score)
             + Energy(right.score);
-        let energy = model.binding_energy(score);
 
         SeedExtension {
-            query_range,
-            target_range,
-            energy,
+            query_range: query_range.start - left.q_idx..query_range.end + right.q_idx,
+            target_range: target_range.start - left.t_idx..target_range.end + right.t_idx,
+            energy: scoring.binding_energy(score),
         }
     }
 
@@ -79,11 +87,11 @@ impl ExtensionEngine {
     pub(super) fn materialize_alignment(
         &mut self,
         query: &[Base],
-        target: &[Base],
+        target: IndexedSequenceView<'_>,
         ext: &SeedExtension,
     ) -> Box<[AlignColumn]> {
         let query = &query[ext.query_range.clone()];
-        let target = &target[ext.target_range.clone()];
+        let target = target.bases_from(ext.target_range.start, ext.target_range.len());
         let (left, right) = (self.left.trace(), self.right.trace());
         alignment::resolve(left, right, query, target)
     }
@@ -92,7 +100,13 @@ impl ExtensionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::IndexedSequence;
     use crate::types::DsmId;
+
+    /// A single strand, so stored positions are positions in `bases`.
+    fn stored(bases: &[Base]) -> IndexedSequence {
+        IndexedSequence::from_bases(bases, None).unwrap()
+    }
 
     fn test_model() -> ScoringModel {
         ScoringModel::load(&DsmId::from("t04"), 37, Energy::from_kcal(0.0)).unwrap()
@@ -123,11 +137,12 @@ mod tests {
                 table[q[i].as_usize()][q[i + 1].as_usize()][t[i].as_usize()][t[i + 1].as_usize()] =
                     if i == start { 1000 } else { 100 };
             }
-            let seed = SeedHit::new(start, 0, start, 2, crate::Strand::Forward);
+            let seed = SeedHit::new(start, start, 2);
+            let t = stored(&t);
             for penalty in [49, 50, 51] {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
-                let mut engine = ExtensionEngine::new(Some(3), &model);
-                let hit = engine.extend_seed(&q, &t, &seed);
+                let mut engine = ExtensionEngine::new(Some(2), &model);
+                let hit = engine.extend_seed(&q, t.view(), &seed);
                 let extended = hit.query_range.len() == 3;
                 if penalty != 50 {
                     assert_eq!(extended, penalty == 49);
@@ -142,7 +157,7 @@ mod tests {
                 );
                 assert_eq!(hit.query_range, hit.target_range);
                 assert_eq!(
-                    engine.materialize_alignment(&q, &t, &hit).len(),
+                    engine.materialize_alignment(&q, t.view(), &hit).len(),
                     hit.query_range.len()
                 );
             }
@@ -191,11 +206,12 @@ mod tests {
             assert!(tcols[seed_column..seed_column + 2]
                 .iter()
                 .all(Option::is_some));
-            let seed = SeedHit::new(qs, 0, ts, 2, crate::Strand::Forward);
+            let seed = SeedHit::new(qs, ts, 2);
+            let index = stored(&target);
             for penalty in [0, 7] {
                 let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
                 let mut engine = ExtensionEngine::new(Some(20), &model);
-                let hit = engine.extend_seed(&query, &target, &seed);
+                let hit = engine.extend_seed(&query, index.view(), &seed);
                 assert_eq!(
                     hit.query_range,
                     0..query.len(),
@@ -207,7 +223,7 @@ mod tests {
                     hit.energy,
                     Energy(1000 - score - 11 - 17 + extension_penalty)
                 );
-                let alignment = engine.materialize_alignment(&query, &target, &hit);
+                let alignment = engine.materialize_alignment(&query, index.view(), &hit);
                 assert_eq!(
                     alignment.iter().map(|c| c.query()).collect::<Vec<_>>(),
                     qcols
@@ -217,8 +233,8 @@ mod tests {
                     tcols
                 );
 
-                let mut seed_only = ExtensionEngine::new(Some(1), &model);
-                let hit = seed_only.extend_seed(&query, &target, &seed);
+                let mut seed_only = ExtensionEngine::new(Some(0), &model);
+                let hit = seed_only.extend_seed(&query, index.view(), &seed);
                 assert_eq!(hit.query_range, qs..qs + 2);
                 assert_eq!(hit.target_range, ts..ts + 2);
                 let seed_score =
@@ -235,14 +251,15 @@ mod tests {
     fn unlimited_extension_matches_a_window_fixed_to_the_query_flank() {
         let model = test_model();
         let query = [Base::A, Base::U, Base::G, Base::C];
-        let target = [Base::U; 200];
-        let seed = SeedHit::new(1, 0, 1, 2, crate::Strand::Forward);
+        let index = stored(&[Base::U; 200]);
+        let target = index.view();
+        let seed = SeedHit::new(1, 1, 2);
 
         let mut unlimited = ExtensionEngine::new(None, &model);
         let mut fixed = ExtensionEngine::new(Some(query.len()), &model);
 
-        let free = unlimited.extend_seed(&query, &target, &seed);
-        let pinned = fixed.extend_seed(&query, &target, &seed);
+        let free = unlimited.extend_seed(&query, target, &seed);
+        let pinned = fixed.extend_seed(&query, target, &seed);
         assert_eq!(
             (
                 free.energy,
@@ -262,8 +279,8 @@ mod tests {
             free.target_range.len(),
             query.len()
         );
-        let free_cols = unlimited.materialize_alignment(&query, &target, &free);
-        let pinned_cols = fixed.materialize_alignment(&query, &target, &pinned);
+        let free_cols = unlimited.materialize_alignment(&query, target, &free);
+        let pinned_cols = fixed.materialize_alignment(&query, target, &pinned);
         assert_eq!(free_cols.len(), pinned_cols.len());
     }
 }

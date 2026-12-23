@@ -168,11 +168,16 @@ fn assert_seeds_match_enumeration(
                     )
                     .into_iter()
                     .map(|(query_start, target_start, length)| {
+                        // Duplex order runs backward through a forward target.
+                        let fasta_start = match strand {
+                            Strand::Forward => target_bases.len() - target_start - length,
+                            Strand::Reverse => target_start,
+                        };
                         (
                             target_index,
                             char::from(strand),
                             query_start,
-                            target_start,
+                            fasta_start,
                             length,
                         )
                     }),
@@ -181,12 +186,13 @@ fn assert_seeds_match_enumeration(
         }
         let mut actual = Vec::new();
         super::seed_query(&query_bases, &targets_index, config, |s| {
+            let (target_index, strand, fasta) = targets_index.locate(s.target_range());
             actual.push((
-                s.target_idx(),
-                char::from(s.strand()),
+                target_index,
+                char::from(strand),
                 s.query_range().start,
-                s.target_range().start,
-                s.len,
+                fasta.start,
+                fasta.len(),
             ));
         })
         .unwrap();

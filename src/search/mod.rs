@@ -33,9 +33,7 @@ use crate::types::{Energy, Strand};
 /// One accepted interaction between a query span and a target span.
 ///
 /// Ranges are 0-based and half-open (text output prints them 1-based and
-/// inclusive). `target_range` addresses the original FASTA target sequence; the
-/// internal 3'->5' duplex coordinates are converted back to FASTA coordinates
-/// when the hit is built.
+/// inclusive). `target_range` addresses the original FASTA target sequence.
 ///
 /// `query_idx` and `target_idx` index into the `queries` slice passed to
 /// [`run_search`] and into [`TargetIndex`].
@@ -219,14 +217,15 @@ fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Resu
 struct SearchWorker<'a> {
     opts: &'a SearchConfig,
     extension: ExtensionEngine,
-    dedup: HashMap<(u32, Strand, Range<usize>, Range<usize>), usize>,
+    /// Query and stored target range of each hit; the latter implies its strand.
+    dedup: HashMap<(Range<usize>, Range<usize>), usize>,
 }
 
 impl<'a> SearchWorker<'a> {
     fn new(opts: &'a SearchConfig, model: &ScoringModel) -> Self {
         Self {
             opts,
-            extension: ExtensionEngine::new(opts.extend.max_window(), model),
+            extension: ExtensionEngine::new(opts.extend.limit(), model),
             dedup: HashMap::new(),
         }
     }
@@ -239,28 +238,27 @@ impl<'a> SearchWorker<'a> {
         targets: &TargetIndex,
     ) -> Result<Vec<SearchHit>> {
         let opts = self.opts;
+        let target = targets.view();
         let mut hits = Vec::new();
         self.dedup.clear();
 
         seed_query(query, targets, &opts.seed, |seed| {
-            let (target_idx, strand) = (seed.target_idx(), seed.strand());
-            let target = targets.target(target_idx, strand);
             let ext = self.extension.extend_seed(query, target, &seed);
             if ext.energy > opts.filter.delta_g {
                 return;
             }
 
-            let target_range = targets.switch_frame(target_idx, strand, ext.target_range.clone());
             let mut make_hit = || {
                 let alignment = opts
                     .extend
                     .build_alignment
                     .then(|| self.extension.materialize_alignment(query, target, &ext));
+                let (target_idx, strand, target_range) = targets.locate(ext.target_range.clone());
                 SearchHit {
                     query_idx: query_idx as u32,
                     target_idx: target_idx as u32,
                     query_range: ext.query_range.clone(),
-                    target_range: target_range.clone(),
+                    target_range,
                     strand,
                     energy: ext.energy,
                     alignment,
@@ -272,12 +270,7 @@ impl<'a> SearchWorker<'a> {
                 return;
             }
 
-            let key = (
-                target_idx as u32,
-                strand,
-                ext.query_range.clone(),
-                target_range.clone(),
-            );
+            let key = (ext.query_range.clone(), ext.target_range.clone());
             match self.dedup.entry(key) {
                 Entry::Vacant(slot) => {
                     slot.insert(hits.len());

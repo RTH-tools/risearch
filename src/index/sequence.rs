@@ -173,6 +173,24 @@ impl<'a> IndexedSequenceView<'a> {
         &self.suffix_array[interval]
     }
 
+    /// Up to `max_len` bases starting at `pos`, cut at the next separator.
+    #[inline]
+    pub(crate) fn bases_from(self, pos: usize, max_len: usize) -> &'a [Base] {
+        let ranks = self.sequence.get(pos..).unwrap_or_default();
+        let ranks = &ranks[..max_len.min(ranks.len())];
+        let separator = ranks.iter().position(|&rank| rank == SENTINEL);
+        as_bases(&ranks[..separator.unwrap_or(ranks.len())])
+    }
+
+    /// Up to `max_len` bases ending right before `pos`, cut at the previous separator.
+    #[inline]
+    pub(crate) fn bases_until(self, pos: usize, max_len: usize) -> &'a [Base] {
+        let ranks = self.sequence.get(..pos).unwrap_or_default();
+        let ranks = &ranks[ranks.len().saturating_sub(max_len)..];
+        let separator = ranks.iter().rposition(|&rank| rank == SENTINEL);
+        as_bases(&ranks[separator.map_or(0, |i| i + 1)..])
+    }
+
     /// Group the suffixes in `range` by their base at `depth`.
     ///
     /// The returned lookup gives the range of each base, including `Base::N`.
@@ -246,6 +264,15 @@ impl<'a> IndexedSequenceView<'a> {
     }
 }
 
+/// View stored ranks without separators as bases.
+#[inline]
+fn as_bases(ranks: &[u8]) -> &[Base] {
+    // SAFETY: both callers cut `ranks` at separators. Every other stored byte is
+    // a `Base` rank: `build` receives only ranks and `ArchivedOwnedIndex::verify`
+    // bounds a mapped file's bytes. `Base` has the layout of a u8.
+    unsafe { std::slice::from_raw_parts(ranks.as_ptr().cast::<Base>(), ranks.len()) }
+}
+
 fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<Vec<u64>, Error> {
     #[cfg(feature = "openmp")]
     let sa_raw = {
@@ -315,6 +342,24 @@ mod tests {
             }
         }
         assert_eq!(view.partition::<4>(&range, 1), expected);
+    }
+
+    #[test]
+    fn base_windows_stop_at_separators_and_at_their_length() {
+        // AC | GUN |
+        let view = IndexedSequenceView::new(&[1, 2, SENTINEL, 3, 5, 4, SENTINEL], &[]);
+        assert_eq!(view.bases_from(3, usize::MAX), [Base::G, Base::U, Base::N]);
+        assert_eq!(view.bases_from(3, 2), [Base::G, Base::U]);
+        assert_eq!(view.bases_until(6, usize::MAX), [Base::G, Base::U, Base::N]);
+        assert_eq!(view.bases_until(6, 2), [Base::U, Base::N]);
+        assert_eq!(view.bases_until(2, 9), [Base::A, Base::C]);
+
+        // On a separator, at the edges and past the end there is nothing to read.
+        assert!(view.bases_from(2, 5).is_empty());
+        assert!(view.bases_from(8, 1).is_empty());
+        assert!(view.bases_until(3, 5).is_empty());
+        assert!(view.bases_until(0, 1).is_empty());
+        assert!(view.bases_until(8, 1).is_empty());
     }
 
     #[test]

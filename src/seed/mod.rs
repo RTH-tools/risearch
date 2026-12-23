@@ -8,42 +8,32 @@ use std::ops::Range;
 
 use crate::config::SeedConfig;
 use crate::error::{Error, Result};
-use crate::index::{IndexedSequence, TargetIndex};
+use crate::index::{IndexedSequence, IndexedSequenceView, TargetIndex};
 use crate::seq::Sequence;
-use crate::types::{Base, Strand};
+use crate::types::Base;
 
 use parallel_sa::traverse;
 
 /// A candidate seed match found during suffix array search.
 ///
 /// Query coordinates address the full query sequence. Target coordinates
-/// address the strand-selected physical duplex view returned by
-/// `TargetIndex::target(target_idx, strand)`. Both ranges are half-open and
+/// address the stored sequence of the [`TargetIndex`], whose `locate` resolves
+/// them to a target, strand and FASTA range. Both ranges are half-open and
 /// always have the same non-zero length.
 #[derive(Debug, Clone)]
 pub struct SeedHit {
     query_start: usize,
-    target_idx: usize,
     target_start: usize,
     len: usize,
-    strand: Strand,
 }
 
 impl SeedHit {
-    pub(crate) fn new(
-        query_start: usize,
-        target_idx: usize,
-        target_start: usize,
-        len: usize,
-        strand: Strand,
-    ) -> Self {
+    pub(crate) fn new(query_start: usize, target_start: usize, len: usize) -> Self {
         debug_assert!(len > 0, "seed matches must be non-empty");
         Self {
             query_start,
-            target_idx,
             target_start,
             len,
-            strand,
         }
     }
 
@@ -53,22 +43,10 @@ impl SeedHit {
         self.query_start..self.query_start + self.len
     }
 
-    /// Position of the target in the [`TargetIndex`].
-    #[inline]
-    pub(crate) fn target_idx(&self) -> usize {
-        self.target_idx
-    }
-
-    /// Half-open range in the strand-selected physical target view.
+    /// Half-open range in the stored target sequence.
     #[inline]
     pub(crate) fn target_range(&self) -> Range<usize> {
         self.target_start..self.target_start + self.len
-    }
-
-    /// Strand used to select the physical target view containing the match.
-    #[inline]
-    pub fn strand(&self) -> Strand {
-        self.strand
     }
 
     /// Whether the match cannot be grown by one more pairing column on either
@@ -80,24 +58,30 @@ impl SeedHit {
     pub(crate) fn is_maximal(
         &self,
         query: &[Base],
-        target: &[Base],
+        target: IndexedSequenceView<'_>,
         seed_interval: &Range<usize>,
         seed_wobble: bool,
     ) -> bool {
-        let pairs = |qi: usize, ti: usize| query[qi].pair_type(target[ti]).is_match(seed_wobble);
+        // The neighbor is empty at the edge of a strand.
+        let pairs = |qi: usize, neighbor: &[Base]| {
+            neighbor
+                .iter()
+                .any(|&t| query[qi].pair_type(t).is_match(seed_wobble))
+        };
         let query_range = self.query_range();
         let target_range = self.target_range();
 
         if query_range.start > seed_interval.start
-            && target_range.start > 0
-            && pairs(query_range.start - 1, target_range.start - 1)
+            && pairs(
+                query_range.start - 1,
+                target.bases_until(target_range.start, 1),
+            )
         {
             return false;
         }
 
         if query_range.end < seed_interval.end
-            && target_range.end < target.len()
-            && pairs(query_range.end, target_range.end)
+            && pairs(query_range.end, target.bases_from(target_range.end, 1))
         {
             return false;
         }
@@ -127,17 +111,11 @@ pub fn seed_query<F: FnMut(SeedHit)>(
             let query_start = seed_interval.start + query_sa_pos as usize;
 
             for &target_sa_pos in target_suffixes.suffix_positions(m.target_interval.clone()) {
-                let Some((target_idx, strand, target_start)) =
-                    targets.locate(target_sa_pos as usize, m.seed_len)
-                else {
-                    continue;
-                };
-
-                let hit = SeedHit::new(query_start, target_idx, target_start, m.seed_len, strand);
+                let hit = SeedHit::new(query_start, target_sa_pos as usize, m.seed_len);
                 if config.no_max_prune
                     || hit.is_maximal(
                         full_query,
-                        targets.target(target_idx, strand),
+                        target_suffixes,
                         &seed_interval,
                         config.seed_wobble,
                     )
@@ -161,6 +139,7 @@ pub fn seed_query<F: FnMut(SeedHit)>(
 #[cfg(test)]
 mod tests {
     use crate::fastx::read_sequences_from;
+    use crate::types::Strand;
 
     use super::*;
 
@@ -196,13 +175,14 @@ mod tests {
 
         let seed = &seeds[0];
         assert_eq!(seed.query_range(), 2..4);
-        assert_eq!(seed.target_idx(), 0);
-        assert_eq!(seed.target_range(), 0..2);
-        assert_eq!(seed.strand(), Strand::Forward);
+        assert_eq!(
+            targets.locate(seed.target_range()),
+            (0, Strand::Forward, 0..2)
+        );
     }
 
     #[test]
-    fn seed_query_preserves_same_block_coordinates_on_both_strands() {
+    fn seed_query_finds_a_palindromic_site_on_both_strands() {
         let config = SeedConfig {
             seed_length: Some(2),
             seed_wobble: false,
@@ -212,12 +192,14 @@ mod tests {
         let targets = build_targets(">t1\nAACGU\n");
 
         let seeds = collect(">q1\nCG\n", &targets, &config);
-        assert_eq!(seeds.len(), 2);
-        assert!(seeds
+        let mut sites: Vec<_> = seeds
             .iter()
-            .any(|seed| seed.strand() == Strand::Forward && seed.target_range() == (1..3)));
-        assert!(seeds
-            .iter()
-            .any(|seed| seed.strand() == Strand::Reverse && seed.target_range() == (2..4)));
+            .map(|seed| targets.locate(seed.target_range()))
+            .collect();
+        sites.sort_by_key(|&(_, strand, _)| strand);
+        assert_eq!(
+            sites,
+            [(0, Strand::Forward, 2..4), (0, Strand::Reverse, 2..4)]
+        );
     }
 }

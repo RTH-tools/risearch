@@ -13,7 +13,7 @@ use risearch::config::{ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, Se
 use risearch::search::run_search;
 use risearch::seed::seed_query;
 use risearch::seq::Sequence;
-use risearch::types::{Base, DsmId, Strand};
+use risearch::types::{Base, DsmId};
 use risearch::Energy;
 use risearch::TargetIndex;
 use risearch::VecSink;
@@ -122,20 +122,16 @@ fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
     }
 }
 
-fn seed_counts(
-    queries: &[(String, Sequence)],
-    targets: &TargetIndex,
-    config: &SeedConfig,
-) -> (usize, usize) {
-    let (mut forward, mut reverse) = (0, 0);
+fn seed_count(queries: &[(String, Sequence)], targets: &TargetIndex, config: &SeedConfig) -> usize {
+    let mut count = 0;
     for (_, seq) in queries {
-        seed_query(seq, targets, config, |hit| match hit.strand() {
-            Strand::Forward => forward += 1,
-            Strand::Reverse => reverse += 1,
+        seed_query(seq, targets, config, |hit| {
+            black_box(hit);
+            count += 1;
         })
         .expect("stream seeds");
     }
-    (forward, reverse)
+    count
 }
 
 fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
@@ -164,14 +160,8 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
         .build()
         .expect("single-thread benchmark pool");
 
-    let (forward, reverse) =
-        pool.install(|| seed_counts(&dataset.queries, &dataset.targets, &seed_config));
-    let seed_total = forward + reverse;
-    assert_eq!(
-        (seed_total, forward, reverse),
-        (118_701, 59_318, 59_383),
-        "seed workload changed"
-    );
+    let seed_total = pool.install(|| seed_count(&dataset.queries, &dataset.targets, &seed_config));
+    assert_eq!(seed_total, 118_701, "seed workload changed");
     let setup_sink = VecSink::default();
     pool.install(|| run_search(&dataset.queries, &dataset.targets, &hit_args, &setup_sink))
         .expect("run setup search");
@@ -183,14 +173,14 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
 
     group.bench_with_input(BenchmarkId::new("seed_stream", case), &case, |b, _| {
         b.iter(|| {
-            let counts = pool.install(|| {
-                seed_counts(
+            let count = pool.install(|| {
+                seed_count(
                     black_box(&dataset.queries),
                     black_box(&dataset.targets),
                     black_box(&seed_config),
                 )
             });
-            black_box(counts);
+            black_box(count);
         });
     });
 
