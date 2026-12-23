@@ -99,188 +99,79 @@ impl ExtensionEngine {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
     use crate::index::IndexedSequence;
-    use crate::types::DsmId;
+    use crate::seq::Sequence;
 
-    /// A single strand, so stored positions are positions in `bases`.
-    fn stored(bases: &[Base]) -> IndexedSequence {
-        IndexedSequence::from_bases(bases, None).unwrap()
+    /// A duplex whose GU/CA seed has a query bulge on its left and a target
+    /// bulge on its right, so query and target grow by different lengths.
+    fn duplex() -> Vec<(Option<Base>, Option<Base>)> {
+        let base = |c: char| (c != '-').then(|| Base::try_from(c).unwrap());
+        "ACAGUA-C"
+            .chars()
+            .map(base)
+            .zip("UG-CAUGG".chars().map(base))
+            .collect()
     }
 
-    fn test_model() -> ScoringModel {
-        ScoringModel::load(&DsmId::from("t04"), 37, Energy::from_kcal(0.0)).unwrap()
+    /// The duplex's two sequences and its seed. `N` keeps target positions off zero.
+    fn inputs() -> (Sequence, IndexedSequence, SeedHit) {
+        let query = Sequence::try_from(b"ACAGUAC".as_slice()).unwrap();
+        let target = Sequence::try_from(b"NNNUGCAUGGNN".as_slice()).unwrap();
+        let target = IndexedSequence::from_bases(&target, None).unwrap();
+        (query, target, SeedHit::new(3, 5, 2))
     }
 
-    #[test]
-    fn penalty_changes_the_selected_endpoint_on_both_flanks() {
-        for left in [false, true] {
-            let (q, t, start) = if left {
-                (
-                    vec![Base::A, Base::G, Base::C],
-                    vec![Base::U, Base::C, Base::G],
-                    1,
-                )
-            } else {
-                (
-                    vec![Base::G, Base::C, Base::A],
-                    vec![Base::C, Base::G, Base::U],
-                    0,
-                )
-            };
-            let mut table = [[[[-10000; 6]; 6]; 6]; 6];
-            for (&qb, &tb) in q.iter().zip(&t) {
-                table[0][qb.as_usize()][0][tb.as_usize()] = 0;
-                table[qb.as_usize()][0][tb.as_usize()][0] = 0;
-            }
-            for i in 0..2 {
-                table[q[i].as_usize()][q[i + 1].as_usize()][t[i].as_usize()][t[i + 1].as_usize()] =
-                    if i == start { 1000 } else { 100 };
-            }
-            let seed = SeedHit::new(start, start, 2);
-            let t = stored(&t);
-            for penalty in [49, 50, 51] {
-                let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
-                let mut engine = ExtensionEngine::new(Some(2), &model);
-                let hit = engine.extend_seed(&q, t.view(), &seed);
-                let extended = hit.query_range.len() == 3;
-                if penalty != 50 {
-                    assert_eq!(extended, penalty == 49);
-                }
-                assert_eq!(
-                    hit.energy,
-                    Energy(if extended {
-                        6 * penalty - 100
-                    } else {
-                        4 * penalty
-                    })
-                );
-                assert_eq!(hit.query_range, hit.target_range);
-                assert_eq!(
-                    engine.materialize_alignment(&q, t.view(), &hit).len(),
-                    hit.query_range.len()
-                );
+    /// Scores a stack of the duplex 100, a left end 11 and a right end 17, and
+    /// rules out everything else.
+    fn model() -> ScoringModel {
+        let rank = |base: Option<Base>| base.map_or(0, Base::as_usize);
+        let mut table = [[[[-100_000; 6]; 6]; 6]; 6];
+        for stack in duplex().windows(2) {
+            let ((q1, t1), (q2, t2)) = (stack[0], stack[1]);
+            table[rank(q1)][rank(q2)][rank(t1)][rank(t2)] = 100;
+        }
+        for (q, t) in duplex() {
+            if q.is_some() && t.is_some() {
+                table[0][rank(q)][0][rank(t)] = 11;
+                table[rank(q)][0][rank(t)][0] = 17;
             }
         }
+        ScoringModel::new(&table, Energy(1000), Energy(0))
     }
 
     #[test]
-    fn anchored_duplexes_have_explicit_columns_and_energy() {
-        for (q_row, t_row, seed_column) in [
-            ("ACGUAC", "UGCAUG", 0),
-            ("ACGUAC", "UGCAUG", 4),
-            ("ACGUAC", "UGCAUG", 2),
-            ("ACGUAC", "UGAAUG", 0),
-            ("ACAGUAC", "UG-CAUG", 0),
-            ("ACAGUAC", "UG-CAUG", 5),
-            ("AC-GUAC", "UGACAUG", 0),
-            ("AC-GUAC", "UGACAUG", 5),
-        ] {
-            let parse_col = |c: char| (c != '-').then(|| Base::try_from(c).unwrap());
-            let rank = |b: Option<Base>| b.map_or(0, Base::as_usize);
-            let qcols: Vec<Option<Base>> = q_row.chars().map(parse_col).collect();
-            let tcols: Vec<Option<Base>> = t_row.chars().map(parse_col).collect();
-            let query: Vec<_> = qcols.iter().copied().flatten().collect();
-            let target: Vec<_> = tcols.iter().copied().flatten().collect();
-            let mut table = [[[[-100000; 6]; 6]; 6]; 6];
-            for (&q, &t) in qcols.iter().zip(&tcols) {
-                if let (Some(q), Some(t)) = (q, t) {
-                    table[0][q.as_usize()][0][t.as_usize()] = 11;
-                    table[q.as_usize()][0][t.as_usize()][0] = 17;
-                }
-            }
-            for (q, t) in qcols.windows(2).zip(tcols.windows(2)) {
-                table[rank(q[0])][rank(q[1])][rank(t[0])][rank(t[1])] =
-                    100 + rank(q[0]) as i32 * 10 + rank(t[1]) as i32;
-            }
-            let score: i32 = qcols
-                .windows(2)
-                .zip(tcols.windows(2))
-                .map(|(q, t)| 100 + rank(q[0]) as i32 * 10 + rank(t[1]) as i32)
-                .sum();
-            let qs = qcols[..seed_column].iter().flatten().count();
-            let ts = tcols[..seed_column].iter().flatten().count();
-            assert!(qcols[seed_column..seed_column + 2]
-                .iter()
-                .all(Option::is_some));
-            assert!(tcols[seed_column..seed_column + 2]
-                .iter()
-                .all(Option::is_some));
-            let seed = SeedHit::new(qs, ts, 2);
-            let index = stored(&target);
-            for penalty in [0, 7] {
-                let model = ScoringModel::new(&table, Energy(1000), Energy(penalty));
-                let mut engine = ExtensionEngine::new(Some(20), &model);
-                let hit = engine.extend_seed(&query, index.view(), &seed);
-                assert_eq!(
-                    hit.query_range,
-                    0..query.len(),
-                    "{q_row}/{t_row} seed={seed_column}"
-                );
-                assert_eq!(hit.target_range, 0..target.len());
-                let extension_penalty = penalty * (query.len() + target.len()) as i32;
-                assert_eq!(
-                    hit.energy,
-                    Energy(1000 - score - 11 - 17 + extension_penalty)
-                );
-                let alignment = engine.materialize_alignment(&query, index.view(), &hit);
-                assert_eq!(
-                    alignment.iter().map(|c| c.query()).collect::<Vec<_>>(),
-                    qcols
-                );
-                assert_eq!(
-                    alignment.iter().map(|c| c.target()).collect::<Vec<_>>(),
-                    tcols
-                );
+    fn a_seed_grows_into_the_whole_duplex() {
+        let (query, target, seed) = inputs();
+        let mut engine = ExtensionEngine::new(Some(20), &model());
 
-                let mut seed_only = ExtensionEngine::new(Some(0), &model);
-                let hit = seed_only.extend_seed(&query, index.view(), &seed);
-                assert_eq!(hit.query_range, qs..qs + 2);
-                assert_eq!(hit.target_range, ts..ts + 2);
-                let seed_score =
-                    100 + query[qs].as_usize() as i32 * 10 + target[ts + 1].as_usize() as i32;
-                assert_eq!(
-                    hit.energy,
-                    Energy(1000 - seed_score - 11 - 17 + 4 * penalty)
-                );
-            }
-        }
+        let extension = engine.extend_seed(&query, target.view(), &seed);
+        assert_eq!(extension.query_range, 0..7);
+        assert_eq!(extension.target_range, 3..10);
+        assert_eq!(extension.energy, Energy(1000 - 7 * 100 - 11 - 17));
+
+        let alignment = engine.materialize_alignment(&query, target.view(), &extension);
+        let columns: Vec<_> = alignment.iter().map(|c| (c.query(), c.target())).collect();
+        assert_eq!(columns, duplex());
     }
 
-    #[test]
-    fn unlimited_extension_matches_a_window_fixed_to_the_query_flank() {
-        let model = test_model();
-        let query = [Base::A, Base::U, Base::G, Base::C];
-        let index = stored(&[Base::U; 200]);
-        let target = index.view();
-        let seed = SeedHit::new(1, 1, 2);
-
-        let mut unlimited = ExtensionEngine::new(None, &model);
-        let mut fixed = ExtensionEngine::new(Some(query.len()), &model);
-
-        let free = unlimited.extend_seed(&query, target, &seed);
-        let pinned = fixed.extend_seed(&query, target, &seed);
-        assert_eq!(
-            (
-                free.energy,
-                free.query_range.clone(),
-                free.target_range.clone()
-            ),
-            (
-                pinned.energy,
-                pinned.query_range.clone(),
-                pinned.target_range.clone()
-            ),
-            "unlimited must equal a window fixed to the query flank"
-        );
-        assert!(
-            free.target_range.len() <= query.len(),
-            "target extent {} escaped the {}-symbol query window",
-            free.target_range.len(),
-            query.len()
-        );
-        let free_cols = unlimited.materialize_alignment(&query, target, &free);
-        let pinned_cols = fixed.materialize_alignment(&query, target, &pinned);
-        assert_eq!(free_cols.len(), pinned_cols.len());
+    #[rstest]
+    #[case::seed_only(Some(0), 3..5, 5..7)]
+    #[case::one_base_cannot_cross_the_left_bulge(Some(1), 3..6, 5..8)]
+    #[case::two_bases_stop_at_the_right_bulge(Some(2), 1..7, 4..9)]
+    #[case::three_bases_reach_both_ends(Some(3), 0..7, 3..10)]
+    #[case::unlimited_reads_no_more_target_than_query(None, 0..7, 3..9)]
+    fn the_limit_counts_added_bases_on_each_strand(
+        #[case] max_extension: Option<usize>,
+        #[case] query_range: Range<usize>,
+        #[case] target_range: Range<usize>,
+    ) {
+        let (query, target, seed) = inputs();
+        let extension =
+            ExtensionEngine::new(max_extension, &model()).extend_seed(&query, target.view(), &seed);
+        assert_eq!(extension.query_range, query_range);
+        assert_eq!(extension.target_range, target_range);
     }
 }

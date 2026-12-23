@@ -175,4 +175,19 @@ mod tests {
             }
         }
     }
+
+    /// Summed over a duplex, this charges every nucleotide past the first pair once.
+    #[test]
+    fn a_later_column_pays_for_each_base_it_adds() {
+        let unit = Energy::from_kcal(0.005);
+        let charged = ScoringModel::new(&empty_source(), Energy::from_kcal(0.0), unit);
+
+        for_each_cell(|q1, q2, t1, t2| {
+            let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|rank| rank as u8);
+            if (q1, t1) != (GAP, GAP) {
+                let added = i32::from(q2 != GAP) + i32::from(t2 != GAP);
+                assert_eq!(charged.score(q1, q2, t1, t2), -unit.0 * added);
+            }
+        });
+    }
 }

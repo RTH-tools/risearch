@@ -130,6 +130,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolve_places_each_flank_outside_the_seed() {
+        use TraceOp::{GapQ, GapT, Match};
+        // ACA GU -C
+        // UG- CA GG
+        let query = [Base::A, Base::C, Base::A, Base::G, Base::U, Base::C];
+        let target = [Base::U, Base::G, Base::C, Base::A, Base::G, Base::G];
+        let (left, right) = ([Match, Match, GapQ], [Match, GapT]);
+
+        assert_eq!(
+            *resolve(&left, &right, &query, &target),
+            [
+                AlignColumn::Pair(Base::A, Base::U),
+                AlignColumn::Pair(Base::C, Base::G),
+                AlignColumn::QueryBulge(Base::A),
+                AlignColumn::Pair(Base::G, Base::C),
+                AlignColumn::Pair(Base::U, Base::A),
+                AlignColumn::TargetBulge(Base::G),
+                AlignColumn::Pair(Base::C, Base::G),
+            ]
+        );
+    }
+
+    #[test]
     fn bulge_columns_expose_only_their_consumed_side() {
         let target_only = AlignColumn::TargetBulge(Base::U);
         assert_eq!(target_only.class(), PairClass::TargetBulge);
