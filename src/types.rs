@@ -1,6 +1,6 @@
 //! Core domain types used across the codebase
 
-/// RNA bases have ranks `1..=5`. Rank zero is reserved for non-base symbols.
+/// RNA bases have codes `1..=5`. Zero is never a base.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Base {
@@ -47,11 +47,11 @@ impl Base {
         self as usize
     }
 
-    /// Decode a nucleotide rank.
+    /// Decode a nucleotide code.
     ///
     /// # Panics
     ///
-    /// Panics for any rank outside `1..=5`, including zero.
+    /// Panics for any code outside `1..=5`, including zero.
     #[inline]
     pub fn from_u8(v: u8) -> Self {
         match v {
@@ -60,17 +60,11 @@ impl Base {
             3 => Base::G,
             4 => Base::N,
             5 => Base::U,
-            _ => panic!("invalid base rank {v}"),
+            _ => panic!("invalid base code {v}"),
         }
     }
 
-    /// Rank zero marks the absence of a base.
-    #[inline]
-    pub(crate) fn from_symbol(rank: u8) -> Option<Self> {
-        (rank != 0).then(|| Self::from_u8(rank))
-    }
-
-    /// Convert raw rank byte (`1..=5`).
+    /// Convert to code byte (`1..=5`).
     #[inline]
     pub const fn as_u8(self) -> u8 {
         self as u8
@@ -100,11 +94,8 @@ impl Base {
         }
     }
 
-    /// True for the four matchable bases (A, C, G, U); false for N.
-    #[inline(always)]
-    pub(crate) const fn is_matchable(self) -> bool {
-        matches!(self, Base::A | Base::C | Base::G | Base::U)
-    }
+    /// Concrete (non-`N`) nucleotides in code order.
+    pub(crate) const CONCRETE: [Self; 4] = [Self::A, Self::C, Self::G, Self::U];
 
     /// Classify pairing between two bases.
     ///
@@ -148,8 +139,8 @@ impl PairType {
     }
 }
 
-/// Number of ranks, including the reserved zero and five nucleotide ranks.
-pub(crate) const SYMBOL_COUNT: usize = 6;
+/// Size of a table indexed by base code. Slot zero is not a base.
+pub(crate) const SYMBOL_COUNT: usize = Base::U.as_usize() + 1;
 
 /// Strand direction for search
 
@@ -303,7 +294,7 @@ mod tests {
     const WOBBLE: [(Base, Base); 2] = [(Base::G, Base::U), (Base::U, Base::G)];
 
     #[test]
-    fn base_discriminants_are_canonical_internal_rank() {
+    fn base_discriminants_are_canonical_codes() {
         assert_eq!(Base::A.as_u8(), 1);
         assert_eq!(Base::C.as_u8(), 2);
         assert_eq!(Base::G.as_u8(), 3);
@@ -314,16 +305,14 @@ mod tests {
 
     #[test]
     fn from_u8_round_trips_every_base() {
-        assert_eq!(Base::from_symbol(0), None);
         for base in BASES {
             assert_eq!(Base::from_u8(base.as_u8()), base);
-            assert_eq!(Base::from_symbol(base.as_u8()), Some(base));
         }
     }
 
     #[test]
-    #[should_panic(expected = "invalid base rank 6")]
-    fn from_u8_rejects_ranks_beyond_the_alphabet() {
+    #[should_panic(expected = "invalid base code 6")]
+    fn from_u8_rejects_codes_beyond_the_alphabet() {
         Base::from_u8(6);
     }
 
@@ -355,14 +344,6 @@ mod tests {
             BASES.map(Base::complement),
             [Base::U, Base::G, Base::C, Base::N, Base::A]
         );
-    }
-
-    #[test]
-    fn only_the_four_nucleotides_are_matchable() {
-        for base in [Base::A, Base::C, Base::G, Base::U] {
-            assert!(base.is_matchable());
-        }
-        assert!(!Base::N.is_matchable());
     }
 
     #[test]

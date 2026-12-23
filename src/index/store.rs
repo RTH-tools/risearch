@@ -10,7 +10,7 @@ use memmap2::Mmap;
 
 use crate::error::{Error, Result};
 use crate::index::archive::{self, ArchivedTargetStore, TargetRecord, TargetStore};
-use crate::index::sa::{SuffixIndex, SuffixIndexView, SENTINEL};
+use crate::index::sa::{IndexedSequence, IndexedSequenceView, SENTINEL};
 use crate::index::view::TargetView;
 use crate::seq::Sequence;
 use crate::types::{Base, Strand};
@@ -148,11 +148,11 @@ impl TargetRegistry {
     }
 
     #[inline]
-    fn suffixes(&self) -> SuffixIndexView<'_> {
+    fn suffixes(&self) -> IndexedSequenceView<'_> {
         let root = self.root();
         let bytes = root.sequence.as_slice();
         let suffix_array = archive::archived_u64_as_native(root.suffix_array.as_slice());
-        SuffixIndexView::new(bytes, suffix_array)
+        IndexedSequenceView::new(bytes, suffix_array)
     }
 }
 
@@ -180,7 +180,7 @@ fn target_store(
         symbols.push(SENTINEL);
     }
 
-    let suffix_index = SuffixIndex::build(symbols, threads)?;
+    let suffix_index = IndexedSequence::build(symbols, threads)?;
 
     Ok(TargetStore {
         targets: records,

@@ -11,12 +11,14 @@ use std::ops::Range;
 use libsais::SuffixArrayConstruction;
 
 use crate::error::Error;
-use crate::types::Base;
+use crate::types::{Base, SYMBOL_COUNT};
 
-/// Separates strands and sorts before every nucleotide.
+/// Separates sequences and sorts before every payload symbol.
 pub(super) const SENTINEL: u8 = 0;
 
-/// An owned sequence and the lexicographically ordered suffixes built over it.
+const LINEAR_PARTITION_CUTOFF: usize = 128;
+
+/// An owned sequence and its lexicographically ordered suffixes.
 ///
 /// `suffix_array` may contain either every suffix or an order-preserving subset
 /// selected for a particular search. Every retained position refers to
@@ -24,29 +26,70 @@ pub(super) const SENTINEL: u8 = 0;
 /// separated.
 ///
 /// The sequence is stored as bytes so it can be handed to the archive writer
-/// and reinterpreted from a mapping without copying. Each byte is a base rank
+/// and reinterpreted from a mapping without copying. Each byte is a symbol rank
 /// or [`SENTINEL`].
 ///
 /// This is the in-memory form only. The persisted form lives in
 /// [`crate::index::archive`] and always holds the complete suffix array; the
 /// subset case below is never archived.
-pub(crate) struct SuffixIndex {
+pub(crate) struct IndexedSequence {
     pub(super) sequence: Vec<u8>,
     pub(super) suffix_array: Vec<u64>,
 }
 
+impl IndexedSequence {
+    /// Index a sequence of bases.
+    ///
+    /// `threads` is interpreted as in [`Self::build`].
+    pub(crate) fn from_bases(bases: &[Base], threads: Option<NonZeroUsize>) -> Result<Self, Error> {
+        Self::build(bases.iter().map(|base| base.as_u8()).collect(), threads)
+    }
+
+    /// Index a sequence of symbol ranks.
+    ///
+    /// With OpenMP, `None` uses the default thread count. Without OpenMP,
+    /// `threads` is ignored.
+    pub(super) fn build(sequence: Vec<u8>, threads: Option<NonZeroUsize>) -> Result<Self, Error> {
+        let suffix_array = build_suffix_array(&sequence, threads)?;
+        Ok(Self {
+            sequence,
+            suffix_array,
+        })
+    }
+
+    /// Retain only suffixes that have at least `min_len` symbols.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `min_len` is zero.
+    #[must_use]
+    pub(crate) fn with_min_suffix_len(mut self, min_len: usize) -> Self {
+        assert!(min_len >= 1, "min_len must be at least 1");
+        let len = self.sequence.len();
+        self.suffix_array
+            .retain(|&pos| len - (pos as usize) >= min_len);
+        self
+    }
+
+    /// Borrow the sequence and its current suffix selection as one view.
+    #[inline]
+    pub(crate) fn view(&self) -> IndexedSequenceView<'_> {
+        IndexedSequenceView::new(&self.sequence, &self.suffix_array)
+    }
+}
+
 /// A borrowed sequence paired with its lexicographically ordered suffixes.
 ///
-/// This is the traversal-facing form of [`SuffixIndex`]. The suffix slice may be
+/// This is the traversal-facing form of [`IndexedSequence`]. The suffix slice may be
 /// an order-preserving subset of the complete suffix array. Every position must
 /// still refer to the paired sequence.
 #[derive(Clone, Copy)]
-pub(crate) struct SuffixIndexView<'a> {
+pub(crate) struct IndexedSequenceView<'a> {
     sequence: &'a [u8],
     suffix_array: &'a [u64],
 }
 
-impl<'a> SuffixIndexView<'a> {
+impl<'a> IndexedSequenceView<'a> {
     pub(super) fn new(sequence: &'a [u8], suffix_array: &'a [u64]) -> Self {
         Self {
             sequence,
@@ -56,7 +99,7 @@ impl<'a> SuffixIndexView<'a> {
 
     /// Indexed symbols, including separators.
     #[inline]
-    pub(crate) fn sequence(self) -> &'a [u8] {
+    pub(super) fn sequence(self) -> &'a [u8] {
         self.sequence
     }
 
@@ -82,6 +125,60 @@ impl<'a> SuffixIndexView<'a> {
         &self.suffix_array[interval]
     }
 
+    /// Group the suffixes in `range` by their base at `depth`.
+    ///
+    /// The returned lookup gives the range of each base, including `Base::N`.
+    #[inline]
+    pub(crate) fn partition_by_base(
+        self,
+        range: &Range<usize>,
+        depth: usize,
+    ) -> impl Fn(Base) -> Range<usize> {
+        let ends = self.partition::<SYMBOL_COUNT>(range, depth);
+        move |base| {
+            // Rank zero is SENTINEL, so every base has a preceding boundary.
+            let rank = base.as_usize();
+            ends[rank - 1]..ends[rank]
+        }
+    }
+
+    /// Exclusive end of each symbol's group in suffix-array order.
+    /// Suffixes share their first `depth` symbols. Rank zero includes suffixes
+    /// that end here. For example, `[0, 1, 1, 3]` in `5..9` gives `[6, 8, 8, 9]`.
+    #[inline]
+    fn partition<const N: usize>(self, range: &Range<usize>, depth: usize) -> [usize; N] {
+        const { assert!(N > 0 && N <= 256) }
+        let suffixes = self.suffix_positions(range.clone());
+        let symbols = self.sequence.get(depth..).unwrap_or_default();
+        let symbol = |pos: u64| usize::from(symbols.get(pos as usize).copied().unwrap_or(SENTINEL));
+
+        let mut ends = [range.end; N];
+        let Some(&last) = suffixes.last() else {
+            return ends;
+        };
+        let largest = symbol(last);
+        assert!(largest < N, "symbol outside partition alphabet");
+
+        // The largest rank and every higher rank already end at range.end.
+        let boundaries = &mut ends[..largest];
+        if suffixes.len() <= LINEAR_PARTITION_CUTOFF {
+            // Walk the sorted suffixes once, consuming one group at a time.
+            let mut cursor = 0;
+            for (rank, end) in boundaries.iter_mut().enumerate() {
+                while cursor < suffixes.len() && symbol(suffixes[cursor]) == rank {
+                    cursor += 1;
+                }
+                *end = range.start + cursor;
+            }
+        } else {
+            // Binary-search for the first symbol greater than each rank.
+            for (rank, end) in boundaries.iter_mut().enumerate() {
+                *end = range.start + suffixes.partition_point(|&pos| symbol(pos) <= rank);
+            }
+        }
+        ends
+    }
+
     /// Read a base at this depth. A separator or the end of the sequence
     /// yields `None`. An ambiguous nucleotide is still `Some(Base::N)`.
     ///
@@ -91,7 +188,8 @@ impl<'a> SuffixIndexView<'a> {
     #[inline(always)]
     pub(crate) unsafe fn base_unchecked(self, sa_idx: usize, depth: usize) -> Option<Base> {
         // SAFETY: the caller guarantees that the suffix index is in bounds.
-        Base::from_symbol(unsafe { self.symbol_unchecked(sa_idx, depth) })
+        let symbol = unsafe { self.symbol_unchecked(sa_idx, depth) };
+        (symbol != SENTINEL).then(|| Base::from_u8(symbol))
     }
 
     /// Read the rank for suffix ordering, or [`SENTINEL`] past the end.
@@ -100,61 +198,12 @@ impl<'a> SuffixIndexView<'a> {
     ///
     /// `sa_idx` must be in bounds.
     #[inline(always)]
-    pub(crate) unsafe fn symbol_unchecked(self, sa_idx: usize, depth: usize) -> u8 {
+    pub(super) unsafe fn symbol_unchecked(self, sa_idx: usize, depth: usize) -> u8 {
         let suffix_pos = unsafe { *self.suffix_array.get_unchecked(sa_idx) as usize };
         self.sequence
             .get(suffix_pos.saturating_add(depth))
             .copied()
             .unwrap_or(SENTINEL)
-    }
-}
-
-impl SuffixIndex {
-    /// Build the complete suffix array over exactly `sequence`.
-    ///
-    /// Callers supply any separators required by their layout.
-    ///
-    /// When the `openmp` feature is enabled, `threads` selects the libsais
-    /// worker count and `None` uses the OpenMP default. Without that feature,
-    /// `threads` is ignored.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if libsais cannot construct the suffix array.
-    pub(super) fn build(sequence: Vec<u8>, threads: Option<NonZeroUsize>) -> Result<Self, Error> {
-        let suffix_array = build_suffix_array(&sequence, threads)?;
-        Ok(Self {
-            sequence,
-            suffix_array,
-        })
-    }
-
-    /// Build the seed-traversal index over `seed`, terminated by [`SENTINEL`].
-    ///
-    /// Suffixes too short to reach `min_len` are dropped, which also drops the
-    /// terminal sentinel suffix. `min_len` must be at least 1.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if libsais cannot construct the suffix array.
-    pub(crate) fn build_for_seed(seed: &[Base], min_len: usize) -> Result<Self, Error> {
-        let mut sequence = Vec::with_capacity(seed.len() + 1);
-        sequence.extend(seed.iter().map(|base| base.as_u8()));
-        sequence.push(SENTINEL);
-
-        // A per-query seed is tens of bases; an OpenMP team would cost more than the sort.
-        let mut index = Self::build(sequence, Some(NonZeroUsize::MIN))?;
-        let max_valid_start = seed.len().saturating_sub(min_len) as u64;
-        index
-            .suffix_array
-            .retain(|&position| position <= max_valid_start);
-        Ok(index)
-    }
-
-    /// Borrow the sequence and its current suffix selection as one view.
-    #[inline]
-    pub(crate) fn view(&self) -> SuffixIndexView<'_> {
-        SuffixIndexView::new(&self.sequence, &self.suffix_array)
     }
 }
 
@@ -186,4 +235,44 @@ fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<V
     let mut sa: ManuallyDrop<Vec<i64>> = ManuallyDrop::new(sa_raw.into_vec());
     // SAFETY: libsais positions are non-negative, and i64 and u64 share size and alignment.
     Ok(unsafe { Vec::from_raw_parts(sa.as_mut_ptr().cast::<u64>(), sa.len(), sa.capacity()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partition_splits_by_symbol() {
+        let index = IndexedSequence::build(vec![1, 3, 2, 5, SENTINEL], None).unwrap();
+        let view = index.view();
+        assert_eq!(view.partition::<6>(&(0..view.len()), 0), [1, 2, 3, 4, 4, 5]);
+        assert_eq!(view.partition::<6>(&(2..2), 0), [2; 6]);
+    }
+
+    #[test]
+    fn partition_matches_a_linear_scan_above_the_cutoff() {
+        let sequence: Vec<_> = (1u8..=3)
+            .cycle()
+            .take(LINEAR_PARTITION_CUTOFF + 1)
+            .flat_map(|symbol| [2, symbol])
+            .collect();
+        let index = IndexedSequence::build(sequence, None).unwrap();
+        let view = index.view();
+        let ends = view.partition::<4>(&(0..view.len()), 0);
+        let range = ends[1]..ends[2];
+        assert!(range.len() > LINEAR_PARTITION_CUTOFF);
+
+        let mut expected = [range.start; 4];
+        for &pos in view.suffix_positions(range.clone()) {
+            let symbol = view
+                .sequence()
+                .get(pos as usize + 1)
+                .copied()
+                .unwrap_or(SENTINEL);
+            for end in &mut expected[usize::from(symbol)..] {
+                *end += 1;
+            }
+        }
+        assert_eq!(view.partition::<4>(&range, 1), expected);
+    }
 }

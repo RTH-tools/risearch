@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::index::sa::SuffixIndexView;
+use crate::index::sa::IndexedSequenceView;
 use crate::types::{Base, Strand};
 
 /// Zero-copy target index used by seed search.
@@ -16,7 +16,7 @@ use crate::types::{Base, Strand};
 /// All fields are borrowed from the same validated [`crate::TargetRegistry`].
 #[derive(Clone, Copy)]
 pub struct TargetView<'a> {
-    suffixes: SuffixIndexView<'a>,
+    suffixes: IndexedSequenceView<'a>,
     /// Start offset of each target block in the indexed sequence.
     offsets: &'a [usize],
 }
@@ -30,13 +30,13 @@ impl<'a> TargetView<'a> {
     /// `R(T) + 0 + C(T) + 0` block. The offsets must be strictly increasing
     /// and collectively cover the indexed sequence. Each strand must contain
     /// only valid `Base` ranks, excluding the zero separators.
-    pub(super) unsafe fn new(suffixes: SuffixIndexView<'a>, offsets: &'a [usize]) -> Self {
+    pub(super) unsafe fn new(suffixes: IndexedSequenceView<'a>, offsets: &'a [usize]) -> Self {
         Self { suffixes, offsets }
     }
 
     /// Return the paired sequence and suffix positions used for traversal.
     #[inline]
-    pub(crate) fn suffixes(self) -> SuffixIndexView<'a> {
+    pub(crate) fn suffixes(self) -> IndexedSequenceView<'a> {
         self.suffixes
     }
 
@@ -133,7 +133,7 @@ mod kani_proofs {
     static OFFSETS: [usize; 1] = [0];
 
     fn fixture() -> TargetView<'static> {
-        let suffixes = SuffixIndexView::new(&SEQUENCE, &SUFFIX_ARRAY);
+        let suffixes = IndexedSequenceView::new(&SEQUENCE, &SUFFIX_ARRAY);
         // SAFETY: SEQUENCE contains one block with two four-base strands.
         unsafe { TargetView::new(suffixes, &OFFSETS) }
     }

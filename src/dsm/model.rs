@@ -159,10 +159,13 @@ mod tests {
 
         for query in 0..SYMBOL_COUNT as u8 {
             for target in 0..SYMBOL_COUNT as u8 {
-                let expected_mult = match (Base::from_symbol(query), Base::from_symbol(target)) {
-                    (None, None) => 0,
-                    (None, Some(_)) | (Some(_), None) => 1,
-                    (Some(q), Some(t)) => 2 * i32::from(q.pair_type(t).is_match(true)),
+                let expected_mult = match (query, target) {
+                    (GAP, GAP) => 0,
+                    (GAP, _) | (_, GAP) => 1,
+                    (q, t) => {
+                        let pair = Base::from_u8(q).pair_type(Base::from_u8(t));
+                        2 * i32::from(pair.is_match(true))
+                    }
                 };
                 assert_eq!(
                     charged.score(GAP, query, GAP, target),

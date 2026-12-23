@@ -3,16 +3,8 @@
 use std::ops::Range;
 
 use crate::config::SeedConfig;
-use crate::index::sa::SuffixIndexView;
-use crate::types::{Base, SYMBOL_COUNT};
-
-const LINEAR_PARTITION_CUTOFF: usize = 1024;
-const MATCHABLE_BUCKETS: [(usize, Base); 4] = [
-    (Base::A.as_usize() - 1, Base::A),
-    (Base::C.as_usize() - 1, Base::C),
-    (Base::G.as_usize() - 1, Base::G),
-    (Base::U.as_usize() - 1, Base::U),
-];
+use crate::index::sa::IndexedSequenceView;
+use crate::types::Base;
 
 /// A raw seed candidate emitted by the parallel SA traversal.
 #[derive(Debug, Clone)]
@@ -23,8 +15,8 @@ pub(super) struct SeedMatch {
 }
 
 pub(super) fn traverse<F: FnMut(SeedMatch)>(
-    query: SuffixIndexView<'_>,
-    target: SuffixIndexView<'_>,
+    query: IndexedSequenceView<'_>,
+    target: IndexedSequenceView<'_>,
     min_len: usize,
     max_len: usize,
     config: &SeedConfig,
@@ -55,8 +47,8 @@ pub(super) fn traverse<F: FnMut(SeedMatch)>(
 }
 
 struct ParallelSaTraverser<'a, F: FnMut(SeedMatch)> {
-    query: SuffixIndexView<'a>,
-    target: SuffixIndexView<'a>,
+    query: IndexedSequenceView<'a>,
+    target: IndexedSequenceView<'a>,
     min_len: usize,
     max_len: usize,
     max_mm: usize,
@@ -66,64 +58,6 @@ struct ParallelSaTraverser<'a, F: FnMut(SeedMatch)> {
 }
 
 impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
-    /// Partition a sorted SA interval by base character at `depth`.
-    ///
-    /// Returns boundary positions `[A, C, G, N, U, end]` in suffix-array order.
-    /// The leading sentinel bucket and the `N` slot are omitted by traversal.
-    #[inline(always)]
-    fn partition(
-        suffixes: SuffixIndexView<'_>,
-        range: &Range<usize>,
-        depth: usize,
-    ) -> [usize; SYMBOL_COUNT] {
-        let (start, end) = (range.start, range.end);
-        if start >= end {
-            return [start; SYMBOL_COUNT];
-        }
-
-        let mut out = [0usize; SYMBOL_COUNT];
-        if end - start <= LINEAR_PARTITION_CUTOFF {
-            let mut i = start;
-            for (slot, out_slot) in out.iter_mut().enumerate().take(SYMBOL_COUNT - 1) {
-                let target = (slot + 1) as u8;
-                // SAFETY: `i` is inside this SA interval.
-                while i < end && unsafe { suffixes.symbol_unchecked(i, depth) } < target {
-                    i += 1;
-                }
-                *out_slot = i;
-            }
-        } else {
-            for (slot, out_slot) in out.iter_mut().enumerate().take(SYMBOL_COUNT - 1) {
-                let target = (slot + 1) as u8;
-                *out_slot = Self::lower_bound(suffixes, start..end, depth, target);
-            }
-        }
-        out[SYMBOL_COUNT - 1] = end;
-        out
-    }
-
-    /// Leftmost position where the character at `depth` is at least `target`.
-    #[inline(always)]
-    fn lower_bound(
-        suffixes: SuffixIndexView<'_>,
-        mut range: Range<usize>,
-        depth: usize,
-        target: u8,
-    ) -> usize {
-        let mut half = (range.end - range.start) >> 1;
-        while range.start < range.end {
-            let mid = range.start + half;
-            // SAFETY: `mid` is inside this SA interval.
-            if unsafe { suffixes.symbol_unchecked(mid, depth) } >= target {
-                range.end = range.start + half;
-            } else {
-                range.start += if half != 0 { half } else { 1 };
-            }
-            half >>= 1;
-        }
-        range.start
-    }
-
     #[inline(always)]
     fn should_emit(&self, depth: usize, match_streak: usize, mm_count: usize) -> bool {
         // Interrupted seeds must not contain a complete perfect sub-seed.
@@ -195,29 +129,25 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
             return;
         }
 
-        let query_partitions = Self::partition(self.query, query_sa, depth);
-        let target_partitions = Self::partition(self.target, target_sa, depth);
-
-        if query_partitions[0] == query_sa.end || target_partitions[0] == target_sa.end {
-            return;
-        }
+        let query_groups = self.query.partition_by_base(query_sa, depth);
+        let target_groups = self.target.partition_by_base(target_sa, depth);
 
         let next_depth = depth + 1;
         let ms = match_streak + 1;
         let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
 
-        for (query_slot, query_base) in MATCHABLE_BUCKETS {
-            if query_partitions[query_slot] >= query_partitions[query_slot + 1] {
+        for query_base in Base::CONCRETE {
+            let q = query_groups(query_base);
+            if q.is_empty() {
                 continue;
             }
 
-            for (target_slot, target_base) in MATCHABLE_BUCKETS {
-                if target_partitions[target_slot] >= target_partitions[target_slot + 1] {
+            for target_base in Base::CONCRETE {
+                let t = target_groups(target_base);
+                if t.is_empty() {
                     continue;
                 }
 
-                let q = query_partitions[query_slot]..query_partitions[query_slot + 1];
-                let t = target_partitions[target_slot]..target_partitions[target_slot + 1];
                 if query_base.pair_type(target_base).is_match(WOBBLE) {
                     self.recurse::<WOBBLE>(&q, &t, next_depth, ms, mm_count);
                 } else if can_mm {
@@ -250,22 +180,22 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
         else {
             return;
         };
-        if !singleton_base.is_matchable() {
+        if singleton_base == Base::N {
             return;
         }
 
-        let multi_partitions = Self::partition(multi, multi_sa, depth);
+        let groups = multi.partition_by_base(multi_sa, depth);
         let d1 = depth + 1;
         let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
         let singleton_range = singleton_sa_idx..singleton_sa_idx + 1;
         let ms = match_streak + 1;
         let mm1 = mm_count + 1;
 
-        for (multi_slot, multi_base) in MATCHABLE_BUCKETS {
-            if multi_partitions[multi_slot] >= multi_partitions[multi_slot + 1] {
+        for multi_base in Base::CONCRETE {
+            let multi_range = groups(multi_base);
+            if multi_range.is_empty() {
                 continue;
             }
-            let multi_range = multi_partitions[multi_slot]..multi_partitions[multi_slot + 1];
             let (query_sa, target_sa) = if Q_SINGLETON {
                 (&singleton_range, &multi_range)
             } else {
@@ -306,7 +236,7 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
             let (Some(query_base), Some(target_base)) = (q, t) else {
                 return;
             };
-            if !query_base.is_matchable() || !target_base.is_matchable() {
+            if query_base == Base::N || target_base == Base::N {
                 return;
             }
 
@@ -334,7 +264,7 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
 
 #[cfg(test)]
 mod tests {
-    use crate::index::sa::SuffixIndex;
+    use crate::index::sa::IndexedSequence;
     use crate::seq::Sequence;
     use crate::types::Base;
 
@@ -343,7 +273,7 @@ mod tests {
     #[test]
     fn pruning_predicates_respect_the_suffix_and_mismatch_bounds() {
         let seq = Sequence::from(vec![Base::A, Base::C]);
-        let prepared = SuffixIndex::build_for_seed(&seq, 1).unwrap();
+        let prepared = IndexedSequence::from_bases(&seq, None).unwrap();
         let view = prepared.view();
         let mut sink = |_: SeedMatch| {};
         let traverser = ParallelSaTraverser {
@@ -363,64 +293,18 @@ mod tests {
     }
 
     #[test]
-    fn partition_splits_by_base() {
-        let seq_bases = vec![Base::A, Base::G, Base::C, Base::U];
-        let seq = Sequence::from(seq_bases);
-        let prepared = SuffixIndex::build_for_seed(&seq, 1).unwrap();
-        let suffixes = prepared.view();
-        let parts =
-            ParallelSaTraverser::<fn(SeedMatch)>::partition(suffixes, &(0..suffixes.len()), 0);
-
-        assert_eq!(parts[1] - parts[0], 1); // A
-        assert_eq!(parts[2] - parts[1], 1); // C
-        assert_eq!(parts[3] - parts[2], 1); // G
-        assert_eq!(parts[4] - parts[3], 0); // N
-        assert_eq!(parts[5] - parts[4], 1); // U
-    }
-
-    #[test]
-    fn lower_bound_matches_a_linear_scan_above_the_cutoff() {
-        let bases = [Base::A, Base::C, Base::G, Base::U];
-        let seq: Vec<Base> = (0..LINEAR_PARTITION_CUTOFF * 2)
-            .map(|i| bases[i % bases.len()])
-            .collect();
-        let prepared = SuffixIndex::build_for_seed(&seq, 1).unwrap();
-        let suffixes = prepared.view();
-        assert!(suffixes.len() > LINEAR_PARTITION_CUTOFF);
-
-        for depth in [0, 1] {
-            for rank in 1..SYMBOL_COUNT as u8 {
-                let expected = (0..suffixes.len())
-                    .find(|&i| unsafe { suffixes.symbol_unchecked(i, depth) } >= rank)
-                    .unwrap_or(suffixes.len());
-                assert_eq!(
-                    ParallelSaTraverser::<fn(SeedMatch)>::lower_bound(
-                        suffixes,
-                        0..suffixes.len(),
-                        depth,
-                        rank,
-                    ),
-                    expected,
-                    "rank {rank} at depth {depth}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_sentinel_stops_descent_at_sequence_end() {
+    fn implicit_sentinel_stops_descent_at_sequence_end() {
         let len = 40;
         let query = vec![Base::A; len];
         let target = vec![Base::U; len];
-        let prepared_query = SuffixIndex::build_for_seed(&query, 1).unwrap();
-        let prepared_target = SuffixIndex::build_for_seed(&target, 1).unwrap();
+        let prepared_query = IndexedSequence::from_bases(&query, None).unwrap();
+        let prepared_target = IndexedSequence::from_bases(&target, None).unwrap();
         let query_suffixes = prepared_query.view();
         let target_suffixes = prepared_target.view();
         let mut emitted_lengths = Vec::new();
 
         // Every suffix is retained, so each depth partitions a multi-suffix
-        // interval in which one suffix has just reached the terminal sentinel.
-        assert_eq!(query_suffixes.sequence().len(), len + 1);
+        // interval in which one suffix ends at the current depth.
         assert_eq!(query_suffixes.len(), len);
         traverse(
             query_suffixes,
@@ -443,8 +327,8 @@ mod tests {
         // query and target branches, exercising the singleton fast-path handoff.
         let q_seq = Sequence::from(vec![Base::A, Base::C]);
         let t_seq = Sequence::from(vec![Base::U, Base::G]);
-        let prepared_query = SuffixIndex::build_for_seed(&q_seq, 1).unwrap();
-        let prepared_target = SuffixIndex::build_for_seed(&t_seq, 1).unwrap();
+        let prepared_query = IndexedSequence::from_bases(&q_seq, None).unwrap();
+        let prepared_target = IndexedSequence::from_bases(&t_seq, None).unwrap();
         let query = prepared_query.view();
         let target = prepared_target.view();
 

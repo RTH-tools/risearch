@@ -3,11 +3,12 @@ mod parallel_sa;
 #[cfg(test)]
 pub(crate) mod reference_tests;
 
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use crate::config::SeedConfig;
 use crate::error::{Error, Result};
-use crate::index::sa::SuffixIndex;
+use crate::index::sa::IndexedSequence;
 use crate::index::store::TargetRegistry;
 use crate::seq::Sequence;
 use crate::types::{Base, Strand};
@@ -108,15 +109,16 @@ impl SeedHit {
 
 /// Stream the seeds selected for extension for one query.
 pub fn seed_query<F: FnMut(SeedHit)>(
-    query: &Sequence,
+    full_query: &Sequence,
     targets: &TargetRegistry,
     config: &SeedConfig,
     mut on_seed: F,
 ) -> Result<()> {
-    let (seed_interval, min_seed_len) = config.resolve(query.len())?;
-    let seed = &query[seed_interval.clone()];
-    let prepared_query = SuffixIndex::build_for_seed(seed, min_seed_len)
-        .map_err(|err| Error::Index(format!("building query suffix array: {err}")))?;
+    let (seed_interval, min_seed_len) = config.resolve(full_query.len())?;
+    let query = &full_query[seed_interval.clone()];
+    let prepared_query = IndexedSequence::from_bases(query, Some(NonZeroUsize::MIN))
+        .map_err(|err| Error::Index(format!("building query suffix array: {err}")))?
+        .with_min_suffix_len(min_seed_len);
     let query_suffixes = prepared_query.view();
     let tview = targets.view();
 
@@ -135,7 +137,7 @@ pub fn seed_query<F: FnMut(SeedHit)>(
                 let hit = SeedHit::new(query_start, target_idx, target_start, m.seed_len, strand);
                 if config.no_max_prune
                     || hit.is_maximal(
-                        query,
+                        full_query,
                         tview.target(target_idx, strand),
                         &seed_interval,
                         config.seed_wobble,
@@ -150,7 +152,7 @@ pub fn seed_query<F: FnMut(SeedHit)>(
         query_suffixes,
         tview.suffixes(),
         min_seed_len,
-        seed.len(),
+        query.len(),
         config,
         &mut emit,
     );
