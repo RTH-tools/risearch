@@ -45,7 +45,7 @@ fn predecessor<const N: usize>(val: i32, from: [(State, i32, i32); N]) -> Option
 /// Has no direction of its own: one instance per orientation of the scoring
 /// source.
 pub struct Gotoh<S: GotohScoring> {
-    pub(crate) scoring: S,
+    pub(super) scoring: S,
     pub(super) scratch: Scratch,
     best: BestScore,
     columns: Vec<(Option<u8>, Option<u8>)>,
@@ -73,12 +73,15 @@ impl<S: GotohScoring> Gotoh<S> {
     /// `q` and `t` yield rank-indexed symbols in DP order: position 0 is the
     /// anchor column at the seed boundary. Neither may go more than `MAX_EXT`
     /// past it: the NEG_INF drift proof is only valid within that bound.
+    ///
+    /// Returns the best score and how far past the anchor it reaches in `q` and
+    /// in `t`.
     #[cfg_attr(feature = "prof", inline(never))]
     pub fn extend(
         &mut self,
         q: impl Iterator<Item = u8>,
         t: impl Iterator<Item = u8>,
-    ) -> BestScore {
+    ) -> (i32, usize, usize) {
         let (scoring, scratch) = (&self.scoring, &mut self.scratch);
         scratch.load(q, t);
         let (q_len, t_len) = (scratch.q.len(), scratch.t.len());
@@ -115,7 +118,7 @@ impl<S: GotohScoring> Gotoh<S> {
 
             best
         };
-        self.best
+        (self.best.score, self.best.q_idx, self.best.t_idx)
     }
 
     /// Walk the grid of the last pass backward from its best cell and return what

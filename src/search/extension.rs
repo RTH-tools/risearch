@@ -26,20 +26,22 @@ fn window<'a>(
 }
 
 /// Per-worker extension engine.
-pub(super) struct ExtensionEngine {
+pub(super) struct ExtensionEngine<'a> {
     left: GotohModel,
     right: GotohModel,
+    scoring: &'a ScoringModel,
     max_extension: Option<usize>,
 }
 
-impl ExtensionEngine {
+impl<'a> ExtensionEngine<'a> {
     /// `max_extension` bounds the bases added on each side. With `None`, a side
     /// reads as many target bases as it has query bases. Neither may exceed
     /// [`MAX_EXTENSION`].
-    pub(super) fn new(max_extension: Option<usize>, model: &ScoringModel) -> Self {
+    pub(super) fn new(max_extension: Option<usize>, model: &'a ScoringModel) -> Self {
         Self {
             left: GotohModel::new(&model.transpose()),
             right: GotohModel::new(model),
+            scoring: model,
             max_extension,
         }
     }
@@ -61,7 +63,7 @@ impl ExtensionEngine {
         let query_left = &query[..query_range.start];
         let limit = self.max_extension.unwrap_or(query_left.len());
         let target_left = target.bases_until(target_range.start, limit);
-        let left = self.left.extend_bases(
+        let (left_score, q_left, t_left) = self.left.extend_bases(
             window(query_seed.first(), query_left.iter().rev().take(limit)),
             window(target_seed.first(), target_left.iter().rev()),
         );
@@ -69,20 +71,18 @@ impl ExtensionEngine {
         let query_right = &query[query_range.end..];
         let limit = self.max_extension.unwrap_or(query_right.len());
         let target_right = target.bases_from(target_range.end, limit);
-        let right = self.right.extend_bases(
+        let (right_score, q_right, t_right) = self.right.extend_bases(
             window(query_seed.last(), query_right.iter().take(limit)),
             window(target_seed.last(), target_right.iter()),
         );
 
-        let scoring = &self.right.scoring;
-        let score = scoring.ungapped_duplex_score(query_seed, target_seed)
-            + Energy(left.score)
-            + Energy(right.score);
+        let seed_score = self.scoring.ungapped_duplex_score(query_seed, target_seed);
+        let score = seed_score + left_score + right_score;
 
         SeedExtension {
-            query_range: query_range.start - left.q_idx..query_range.end + right.q_idx,
-            target_range: target_range.start - left.t_idx..target_range.end + right.t_idx,
-            energy: scoring.binding_energy(score),
+            query_range: query_range.start - q_left..query_range.end + q_right,
+            target_range: target_range.start - t_left..target_range.end + t_right,
+            energy: self.scoring.binding_energy(score),
         }
     }
 

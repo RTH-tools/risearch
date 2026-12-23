@@ -5,19 +5,20 @@
 //! What symbols mean is up to the caller.
 
 mod core;
-pub mod gotoh;
+mod gotoh;
 mod init;
 #[cfg(test)]
-pub(crate) mod reference_tests;
-pub mod scoring;
+mod reference_tests;
+mod scoring;
 
+pub use gotoh::Gotoh;
 pub use scoring::{GotohRowProfile, GotohScoring};
 use std::cmp::max;
 
-/// Most symbols past the anchor, per side, that [`gotoh::Gotoh::extend`] accepts.
+/// Most symbols past the anchor, per side, that [`Gotoh::extend`] accepts.
 ///
 /// The NEG_INF drift proof below is only valid within this bound.
-pub(crate) const MAX_EXT: usize = 256;
+const MAX_EXT: usize = 256;
 
 /// Negative infinity for the (max, +) semiring over DP scores.
 ///
@@ -27,7 +28,7 @@ pub(crate) const MAX_EXT: usize = 256;
 const NEG_INF: i32 = -1_500_000_000;
 
 #[inline(always)]
-pub(crate) fn is_valid_score(score: i32) -> bool {
+fn is_valid_score(score: i32) -> bool {
     score > NEG_INF
 }
 
@@ -57,16 +58,16 @@ const _: () = {
 
 /// Tracks the best scoring position found during DP extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BestScore {
-    pub score: i32,
+struct BestScore {
+    score: i32,
     /// Query-side offset of the best cell, in DP order from the anchor column.
-    pub q_idx: usize,
+    q_idx: usize,
     /// Target-side offset of the best cell, in DP order from the anchor column.
-    pub t_idx: usize,
+    t_idx: usize,
 }
 
 impl BestScore {
-    pub(super) fn new(score: i32) -> Self {
+    fn new(score: i32) -> Self {
         Self {
             score,
             q_idx: 0,
@@ -76,7 +77,7 @@ impl BestScore {
 
     /// Update if `val + term` exceeds current best.
     #[inline(always)]
-    pub(super) fn update_if_better(&mut self, val: i32, term: i32, q_idx: usize, t_idx: usize) {
+    fn update_if_better(&mut self, val: i32, term: i32, q_idx: usize, t_idx: usize) {
         let curr = val + term;
         if curr > self.score {
             self.score = curr;
@@ -88,7 +89,7 @@ impl BestScore {
 
 /// Maximum of three values.
 #[inline(always)]
-pub(super) fn max3(a: i32, b: i32, c: i32) -> i32 {
+fn max3(a: i32, b: i32, c: i32) -> i32 {
     max(max(a, b), c)
 }
 
@@ -99,14 +100,14 @@ pub(super) fn max3(a: i32, b: i32, c: i32) -> i32 {
 /// side in memory.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct DpCell {
-    pub(super) m: i32,     // Diagonal state: consume q and t
-    pub(super) gap_q: i32, // Q-only state: consume q
-    pub(super) gap_t: i32, // T-only state: consume t
+struct DpCell {
+    m: i32,     // Diagonal state: consume q and t
+    gap_q: i32, // Q-only state: consume q
+    gap_t: i32, // T-only state: consume t
 }
 
 impl DpCell {
-    pub(super) const EMPTY: Self = Self {
+    const EMPTY: Self = Self {
         m: NEG_INF,
         gap_q: NEG_INF,
         gap_t: NEG_INF,
@@ -118,7 +119,7 @@ impl DpCell {
 /// Row-major layout: cell (i, j) is at index `i * width + j`.
 /// Reused across extensions: grows on demand, never cleared.
 #[derive(Default)]
-pub(crate) struct DpGrid {
+struct DpGrid {
     data: Vec<DpCell>,
     width: usize,
 }
@@ -127,7 +128,7 @@ impl DpGrid {
     /// Resize without clearing. Caller must ensure all accessed cells are initialized.
     /// Clearing would cost O(n^2) per extension.
     #[inline]
-    pub(super) fn resize(&mut self, width: usize, height: usize) {
+    fn resize(&mut self, width: usize, height: usize) {
         let new_len = width * height;
         if self.data.len() < new_len {
             self.data.resize(new_len, DpCell::EMPTY);
@@ -136,7 +137,7 @@ impl DpGrid {
     }
 
     #[inline(always)]
-    pub(super) fn get(&self, i: usize, j: usize) -> DpCell {
+    fn get(&self, i: usize, j: usize) -> DpCell {
         let idx = i * self.width + j;
         debug_assert!(
             idx < self.data.len(),
@@ -153,12 +154,12 @@ impl DpGrid {
     }
 
     #[inline(always)]
-    pub(super) fn as_mut_ptr(&mut self) -> *mut DpCell {
+    fn as_mut_ptr(&mut self) -> *mut DpCell {
         self.data.as_mut_ptr()
     }
 
     #[inline(always)]
-    pub(super) fn width(&self) -> usize {
+    fn width(&self) -> usize {
         self.width
     }
 }
@@ -196,5 +197,47 @@ mod tests {
 
         assert_eq!(best.score, 10);
         assert_eq!((best.q_idx, best.t_idx), (1, 1));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{BestScore, MAX_EXT, MAX_TRANSITION_SCORE};
+
+    /// `BestScore` adds one bounded DP value to one bounded transition.  The
+    /// bounds are the production DP contract: at most two `MAX_EXT`-sized axes
+    /// contribute a transition at `MAX_TRANSITION_SCORE` per step.
+    #[kani::proof]
+    fn best_score_update_is_safe_and_selects_only_strict_improvements() {
+        const MAX_PATH_SCORE: i32 = (2 * MAX_EXT as i64 * MAX_TRANSITION_SCORE) as i32;
+        const MAX_TRANSITION: i32 = MAX_TRANSITION_SCORE as i32;
+
+        let initial: i32 = kani::any();
+        let value: i32 = kani::any();
+        let term: i32 = kani::any();
+        let q_idx: usize = kani::any();
+        let t_idx: usize = kani::any();
+        kani::assume(value >= -MAX_PATH_SCORE);
+        kani::assume(value <= MAX_PATH_SCORE);
+        kani::assume(term >= -MAX_TRANSITION);
+        kani::assume(term <= MAX_TRANSITION);
+
+        let mut best = BestScore {
+            score: initial,
+            q_idx: 0,
+            t_idx: 0,
+        };
+        let candidate = value + term;
+        best.update_if_better(value, term, q_idx, t_idx);
+
+        if candidate > initial {
+            assert_eq!(best.score, candidate);
+            assert_eq!(best.q_idx, q_idx);
+            assert_eq!(best.t_idx, t_idx);
+        } else {
+            assert_eq!(best.score, initial);
+            assert_eq!(best.q_idx, 0);
+            assert_eq!(best.t_idx, 0);
+        }
     }
 }

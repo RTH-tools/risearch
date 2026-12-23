@@ -386,19 +386,19 @@ fn assert_grid_matches_reference(
 
 /// Assert that production's best score and endpoint match the naive reference.
 fn assert_best_score_matches_reference(
-    best: &super::BestScore,
+    (score, qi, tj): (i32, usize, usize),
     expected: (i64, usize, usize),
     query: &[u8],
     target: &[u8],
 ) {
     let (expected_score, expected_qi, expected_tj) = expected;
     assert_eq!(
-        i64::from(best.score),
+        i64::from(score),
         expected_score,
         "score: q={query:?} t={target:?}"
     );
     assert_eq!(
-        (best.q_idx, best.t_idx),
+        (qi, tj),
         (expected_qi, expected_tj),
         "endpoint: q={query:?} t={target:?}"
     );
@@ -427,16 +427,15 @@ fn assert_extension_matches(
     reference: &[Vec<[Option<i64>; 3]>],
     expected: (i64, usize, usize),
     expected_trace: &[(Option<u8>, Option<u8>)],
-) -> super::BestScore {
+) {
     let best = engine.extend(query.iter().copied(), target.iter().copied());
     assert_grid_matches_reference(query, target, reference, &engine.scratch.grid);
     if query.is_empty() || target.is_empty() {
-        assert_eq!(best.score, super::NEG_INF);
-        return best;
+        assert_eq!(best.0, super::NEG_INF);
+        return;
     }
-    assert_best_score_matches_reference(&best, expected, query, target);
+    assert_best_score_matches_reference(best, expected, query, target);
     assert_trace_matches_reference(engine, query, target, expected_trace);
-    best
 }
 
 /// Domain boundaries: windows `MAX_EXT` past the anchor and extreme transition

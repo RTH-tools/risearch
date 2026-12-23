@@ -197,13 +197,13 @@ fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Resu
 /// Per-thread reusable extension and deduplication state.
 struct SearchWorker<'a> {
     opts: &'a SearchConfig,
-    extension: ExtensionEngine,
+    extension: ExtensionEngine<'a>,
     /// Query and stored target range of each hit; the latter implies its strand.
     dedup: HashMap<(Range<usize>, Range<usize>), usize>,
 }
 
 impl<'a> SearchWorker<'a> {
-    fn new(opts: &'a SearchConfig, model: &ScoringModel) -> Self {
+    fn new(opts: &'a SearchConfig, model: &'a ScoringModel) -> Self {
         Self {
             opts,
             extension: ExtensionEngine::new(opts.extend.limit(), model),

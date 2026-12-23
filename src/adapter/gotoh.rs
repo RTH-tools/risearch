@@ -1,24 +1,25 @@
 use crate::alignment::AlignColumn;
-use crate::dp::gotoh::Gotoh;
-use crate::dp::scoring::{GotohRowProfile, GotohScoring};
-use crate::dp::BestScore;
+use crate::dp::{Gotoh, GotohRowProfile, GotohScoring};
 use crate::dsm::{flat_idx, ScoringModel, GAP};
-use crate::types::Base;
+use crate::types::{Base, Energy};
 
 /// Type alias for a Gotoh engine powered by the standard scoring model.
 pub type GotohModel = Gotoh<ScoringModel>;
 
 impl GotohModel {
     /// [`Gotoh::extend`] over bases. Both windows start with the anchor pair.
+    ///
+    /// Returns the best score and the query and target bases it adds.
     pub(crate) fn extend_bases<'a>(
         &mut self,
         query: impl Iterator<Item = &'a Base>,
         target: impl Iterator<Item = &'a Base>,
-    ) -> BestScore {
-        self.extend(
+    ) -> (Energy, usize, usize) {
+        let (score, q_added, t_added) = self.extend(
             query.map(|base| base.as_u8()),
             target.map(|base| base.as_u8()),
-        )
+        );
+        (Energy(score), q_added, t_added)
     }
 
     /// Alignment columns of the last pass, outermost first and without the anchor.

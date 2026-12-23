@@ -5,7 +5,7 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use risearch::dp::gotoh::Gotoh;
+use risearch::dp::Gotoh;
 use risearch::dsm::{DsmRegistry, ScoringModel};
 use risearch::types::{Base, DsmId, Energy};
 
@@ -157,14 +157,14 @@ fn bench_many_extensions(c: &mut Criterion) {
                     // Left extension: the window is the 30 symbols before the anchor.
                     let q = black_box(before(query, q_start, 30)).iter().copied();
                     let t = black_box(before(target, t_start, 30)).iter().copied();
-                    let left_result = gotoh_left.extend(q, t);
-                    total_score = total_score.wrapping_add(left_result.score);
+                    let (score, ..) = gotoh_left.extend(q, t);
+                    total_score = total_score.wrapping_add(score);
 
                     // Right extension: whatever remains after the anchor, up to 30.
                     let q = black_box(from(query, q_end, 30)).iter().copied();
                     let t = black_box(from(target, t_end, 30)).iter().copied();
-                    let right_result = gotoh_right.extend(q, t);
-                    total_score = total_score.wrapping_add(right_result.score);
+                    let (score, ..) = gotoh_right.extend(q, t);
+                    total_score = total_score.wrapping_add(score);
                 }
             }
 
