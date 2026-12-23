@@ -1,7 +1,7 @@
 //! Search driver for nucleic acid interaction discovery.
 //!
 //! Queries run in parallel across rayon workers. Each worker seeds one query
-//! against the shared [`TargetRegistry`], extends each seed with DP, drops hits
+//! against the shared [`TargetIndex`], extends each seed with DP, drops hits
 //! above `delta_g`, deduplicates overlapping bounding boxes (unless
 //! `no_dedup` is set), and passes the query's hits to a [`HitSink`].
 
@@ -25,7 +25,7 @@ use crate::config::{SearchConfig, MAX_EXTENSION};
 use crate::dp::MAX_EXT;
 use crate::dsm::ScoringModel;
 use crate::error::{Error, Result};
-use crate::index::store::TargetRegistry;
+use crate::index::TargetIndex;
 use crate::seed::seed_query;
 use crate::seq::Sequence;
 use crate::types::{Energy, Strand};
@@ -38,7 +38,7 @@ use crate::types::{Energy, Strand};
 /// when the hit is built.
 ///
 /// `query_idx` and `target_idx` index into the `queries` slice passed to
-/// [`run_search`] and into [`TargetRegistry`].
+/// [`run_search`] and into [`TargetIndex`].
 ///
 /// `alignment` is populated only when
 /// [`ExtendConfig::build_alignment`](crate::ExtendConfig) is enabled.
@@ -46,7 +46,7 @@ use crate::types::{Energy, Strand};
 pub struct SearchHit {
     /// Position in the queries passed to [`run_search`].
     pub query_idx: u32,
-    /// Position in the [`TargetRegistry`].
+    /// Position in the [`TargetIndex`].
     pub target_idx: u32,
     /// Paired query span.
     pub query_range: Range<usize>,
@@ -140,22 +140,12 @@ impl HitSink for VecSink {
 /// [`SearchHit::query_idx`] is the position in `queries`.
 pub fn run_search(
     queries: &[(String, Sequence)],
-    targets: &TargetRegistry,
+    targets: &TargetIndex,
     opts: &SearchConfig,
     sink: &dyn HitSink,
 ) -> Result<()> {
     opts.validate()?;
     validate_queries(queries, opts)?;
-    if targets.is_empty() {
-        return Ok(());
-    }
-    if targets.len() > u32::MAX as usize {
-        return Err(Error::Input(format!(
-            "{} targets; at most {} are supported",
-            targets.len(),
-            u32::MAX
-        )));
-    }
     let model = ScoringModel::load(
         &opts.score.dsm_id,
         opts.score.temperature,
@@ -165,7 +155,7 @@ pub fn run_search(
     info!(
         "Starting search: {} queries x {} targets",
         queries.len(),
-        targets.len(),
+        targets.target_count(),
     );
     debug!("Search config: {opts:?}");
 
@@ -246,22 +236,21 @@ impl<'a> SearchWorker<'a> {
         &mut self,
         query_idx: usize,
         query: &Sequence,
-        targets: &TargetRegistry,
+        targets: &TargetIndex,
     ) -> Result<Vec<SearchHit>> {
         let opts = self.opts;
-        let view = targets.view();
         let mut hits = Vec::new();
         self.dedup.clear();
 
         seed_query(query, targets, &opts.seed, |seed| {
             let (target_idx, strand) = (seed.target_idx(), seed.strand());
-            let target = view.target(target_idx, strand);
+            let target = targets.target(target_idx, strand);
             let ext = self.extension.extend_seed(query, target, &seed);
             if ext.energy > opts.filter.delta_g {
                 return;
             }
 
-            let target_range = view.map_target_range(target_idx, strand, ext.target_range.clone());
+            let target_range = targets.switch_frame(target_idx, strand, ext.target_range.clone());
             let mut make_hit = || {
                 let alignment = opts
                     .extend
@@ -612,7 +601,7 @@ mod tests {
         target_text: &str,
         config: &SearchConfig,
     ) -> Result<Vec<SearchHit>> {
-        let targets = TargetRegistry::build(records(&[("t", target_text)]), None).unwrap();
+        let targets = TargetIndex::build(records(&[("t", target_text)]), None).unwrap();
         search(&records(&[("q", query_text)]), &targets, config)
     }
 

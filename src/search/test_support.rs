@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use super::{run_search, SearchHit, VecSink};
 use crate::error::Result;
 use crate::fastx::read_sequences;
-use crate::{Energy, SearchConfig, Sequence, TargetRegistry};
+use crate::{Energy, SearchConfig, Sequence, TargetIndex};
 
 /// A `tests/data` file, resolved against the crate root the way
 /// `tests/cli_library_agreement.rs` resolves it.
@@ -25,8 +25,8 @@ pub(super) static TARGET_RECORDS: LazyLock<Vec<(String, Sequence)>> =
     LazyLock::new(|| read_sequences(data("target.fa")).unwrap());
 
 /// Index built over [`TARGET_RECORDS`].
-pub(super) static TARGETS: LazyLock<TargetRegistry> =
-    LazyLock::new(|| TargetRegistry::build(TARGET_RECORDS.clone(), None).unwrap());
+pub(super) static TARGETS: LazyLock<TargetIndex> =
+    LazyLock::new(|| TargetIndex::build(TARGET_RECORDS.clone(), None).unwrap());
 
 /// Records from `(name, sequence text)` pairs.
 pub(super) fn records(pairs: &[(&str, &str)]) -> Vec<(String, Sequence)> {
@@ -83,7 +83,7 @@ pub(super) fn no_dedup_config() -> SearchConfig {
 /// Run the production search and collect its hits.
 pub(super) fn search(
     queries: &[(String, Sequence)],
-    targets: &TargetRegistry,
+    targets: &TargetIndex,
     config: &SearchConfig,
 ) -> Result<Vec<SearchHit>> {
     let sink = VecSink::default();

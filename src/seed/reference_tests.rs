@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::{Base, SeedConfig, Sequence, Strand, TargetRegistry};
+use crate::{Base, SeedConfig, Sequence, Strand, TargetIndex};
 
 /// Arrange a normalized FASTA target in physical duplex-column order.
 ///
@@ -129,7 +129,7 @@ fn assert_seeds_match_enumeration(
     query_interval: Option<Range<usize>>,
     config: &SeedConfig,
 ) {
-    let targets_index = TargetRegistry::build(
+    let targets_index = TargetIndex::build(
         targets
             .iter()
             .enumerate()

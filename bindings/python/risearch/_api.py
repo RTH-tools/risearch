@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 from os import PathLike
+from pathlib import Path
 
 import polars as pl
 
-from ._native import TargetRegistry
+from ._native import TargetIndex
 from ._native import build_index as _build_index
 from ._native import search as _native_search
 
@@ -45,12 +46,15 @@ def index(
     incompatible release raises ``ValueError``; build it again. Building
     releases the GIL, so other Python threads keep running.
     """
+    parent = Path(output).parent
+    if not parent.is_dir():
+        raise FileNotFoundError(f"no such output directory: '{parent}'")
     _build_index(fasta, output, threads=threads)
 
 
 def search(
     query: str | PathLike[str] | list[str | PathLike[str]],
-    target: TargetRegistry,
+    target: TargetIndex,
     *,
     seed_length: int | None = None,
     seed_start: int | None = None,
@@ -78,7 +82,7 @@ def search(
         One query file or a list of them, FASTA or FASTQ. IDs must be unique
         across all files.
     target
-        An index opened with `TargetRegistry.open`.
+        An index opened with `TargetIndex.open`.
     seed_length
         Minimum length of a complementary seed; ``None`` means 6, or the whole
         seed interval when ``seed_start`` and ``seed_end`` are set.

@@ -9,7 +9,7 @@ use risearch::config::SeedConfig;
 use risearch::seed::{seed_query, SeedHit};
 use risearch::seq::Sequence;
 use risearch::types::Base;
-use risearch::TargetRegistry;
+use risearch::TargetIndex;
 
 struct SimpleLcg {
     state: u64,
@@ -40,7 +40,7 @@ impl SimpleLcg {
 
 struct ProductionSeedDataset {
     queries: Vec<Sequence>,
-    targets: TargetRegistry,
+    targets: TargetIndex,
 }
 
 fn generate_sequence(len: usize, seed: u64) -> Sequence {
@@ -64,7 +64,7 @@ fn build_production_dataset(
         .enumerate()
         .map(|(idx, seq)| (format!("t{idx}"), seq.clone()))
         .collect();
-    let targets = TargetRegistry::build(named_targets, None).expect("build target index");
+    let targets = TargetIndex::build(named_targets, None).expect("build target index");
 
     ProductionSeedDataset { queries, targets }
 }

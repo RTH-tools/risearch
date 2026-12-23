@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::config::SeedConfig;
-use crate::index::sa::IndexedSequenceView;
+use crate::index::IndexedSequenceView;
 use crate::types::Base;
 
 /// A raw seed candidate emitted by the parallel SA traversal.
@@ -264,7 +264,7 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
 
 #[cfg(test)]
 mod tests {
-    use crate::index::sa::IndexedSequence;
+    use crate::index::IndexedSequence;
     use crate::seq::Sequence;
     use crate::types::Base;
 

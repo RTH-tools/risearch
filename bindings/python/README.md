@@ -39,7 +39,7 @@ The following example requires you to have cloned the github repository to run
 import risearch
 
 risearch.index("tests/data/target.fa", "targets.idx")  # build once
-targets = risearch.TargetRegistry.open("targets.idx")  # reuse for every search
+targets = risearch.TargetIndex.open("targets.idx")  # reuse for every search
 
 hits = risearch.search("tests/data/query.fa", targets)
 ```

@@ -146,9 +146,9 @@ pub(crate) const SYMBOL_COUNT: usize = Base::U.as_usize() + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Strand {
-    /// Reported as `+`. Selects `R(T)` in duplex-column order.
+    /// Reported as `+`.
     Forward,
-    /// Reported as `-`. Selects `C(T)` in duplex-column order.
+    /// Reported as `-`.
     Reverse,
 }
 

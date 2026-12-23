@@ -1,10 +1,10 @@
 """Python interface to RIsearch."""
 
 from ._api import index, search
-from ._native import TargetRegistry
+from ._native import TargetIndex
 
 __all__ = [
-    "TargetRegistry",
+    "TargetIndex",
     "index",
     "search",
 ]

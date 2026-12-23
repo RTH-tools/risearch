@@ -6,7 +6,7 @@
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use risearch::fastx::read_sequences;
-use risearch::{run_search, Energy, SearchConfig, SearchHit, Sequence, TargetRegistry, VecSink};
+use risearch::{run_search, Energy, SearchConfig, SearchHit, Sequence, TargetIndex, VecSink};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -31,7 +31,7 @@ fn config() -> SearchConfig {
 
 fn collect(
     query: &[(String, Sequence)],
-    target: &TargetRegistry,
+    target: &TargetIndex,
     config: &SearchConfig,
 ) -> Vec<SearchHit> {
     let sink = VecSink::default();
@@ -111,7 +111,7 @@ fn cli_minimal_output_matches_library_hits() {
 
     let config = config();
     let queries = read_sequences(&query).unwrap();
-    let targets = TargetRegistry::open(&index).unwrap();
+    let targets = TargetIndex::open(&index).unwrap();
     let mut library: Vec<_> = collect(&queries, &targets, &config)
         .into_iter()
         .map(|hit| {
@@ -120,7 +120,7 @@ fn cli_minimal_output_matches_library_hits() {
             format!(
                 "{}\0{}\0{}:{}\0{}:{}\0{}\0{}",
                 queries[hit.query_idx as usize].0,
-                targets.get_name(hit.target_idx as usize),
+                targets.get_id(hit.target_idx as usize),
                 hit.query_range.start,
                 hit.query_range.end,
                 hit.target_range.start,

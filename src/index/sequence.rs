@@ -9,6 +9,9 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use libsais::SuffixArrayConstruction;
+use rkyv::bytecheck::Verify;
+use rkyv::rancor::{fail, Fallible, Source};
+use rkyv::{Archive, Serialize};
 
 use crate::error::Error;
 use crate::types::{Base, SYMBOL_COUNT};
@@ -29,12 +32,13 @@ const LINEAR_PARTITION_CUTOFF: usize = 128;
 /// and reinterpreted from a mapping without copying. Each byte is a symbol rank
 /// or [`SENTINEL`].
 ///
-/// This is the in-memory form only. The persisted form lives in
-/// [`crate::index::archive`] and always holds the complete suffix array; the
-/// subset case below is never archived.
+/// The archived form always holds the complete suffix array; the subset case
+/// below is never archived.
+#[derive(Archive, Serialize)]
+#[rkyv(bytecheck(verify))]
 pub(crate) struct IndexedSequence {
-    pub(super) sequence: Vec<u8>,
-    pub(super) suffix_array: Vec<u64>,
+    sequence: Vec<u8>,
+    suffix_array: Vec<u64>,
 }
 
 impl IndexedSequence {
@@ -76,6 +80,50 @@ impl IndexedSequence {
     pub(crate) fn view(&self) -> IndexedSequenceView<'_> {
         IndexedSequenceView::new(&self.sequence, &self.suffix_array)
     }
+
+    #[cfg(kani)]
+    pub(super) fn from_parts(sequence: Vec<u8>, suffix_array: Vec<u64>) -> Self {
+        Self {
+            sequence,
+            suffix_array,
+        }
+    }
+}
+
+// SAFETY: accepts an archived suffix index only if `sequence` and
+// `suffix_array` have matching lengths.
+unsafe impl<C> Verify<C> for ArchivedIndexedSequence
+where
+    C: Fallible + ?Sized,
+    C::Error: Source,
+{
+    fn verify(&self, _: &mut C) -> Result<(), C::Error> {
+        if self.sequence.len() != self.suffix_array.len() {
+            fail!(Error::Index(format!(
+                "sequence/SA length mismatch (seq={}, sa={})",
+                self.sequence.len(),
+                self.suffix_array.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
+const _: () = {
+    assert!(cfg!(target_endian = "little"));
+    assert!(size_of::<rkyv::primitive::ArchivedU64>() == size_of::<u64>());
+    assert!(align_of::<rkyv::primitive::ArchivedU64>() == align_of::<u64>());
+};
+
+impl ArchivedIndexedSequence {
+    /// Borrow the archived sequence and suffix array as one view.
+    #[inline]
+    pub(super) fn view(&self) -> IndexedSequenceView<'_> {
+        let positions = self.suffix_array.as_slice();
+        // SAFETY: an aligned little-endian archived u64 is a native u64 on this target.
+        let sa = unsafe { std::slice::from_raw_parts(positions.as_ptr().cast(), positions.len()) };
+        IndexedSequenceView::new(self.sequence.as_slice(), sa)
+    }
 }
 
 /// A borrowed sequence paired with its lexicographically ordered suffixes.
@@ -90,7 +138,7 @@ pub(crate) struct IndexedSequenceView<'a> {
 }
 
 impl<'a> IndexedSequenceView<'a> {
-    pub(super) fn new(sequence: &'a [u8], suffix_array: &'a [u64]) -> Self {
+    fn new(sequence: &'a [u8], suffix_array: &'a [u64]) -> Self {
         Self {
             sequence,
             suffix_array,
@@ -188,22 +236,13 @@ impl<'a> IndexedSequenceView<'a> {
     #[inline(always)]
     pub(crate) unsafe fn base_unchecked(self, sa_idx: usize, depth: usize) -> Option<Base> {
         // SAFETY: the caller guarantees that the suffix index is in bounds.
-        let symbol = unsafe { self.symbol_unchecked(sa_idx, depth) };
-        (symbol != SENTINEL).then(|| Base::from_u8(symbol))
-    }
-
-    /// Read the rank for suffix ordering, or [`SENTINEL`] past the end.
-    ///
-    /// # Safety
-    ///
-    /// `sa_idx` must be in bounds.
-    #[inline(always)]
-    pub(super) unsafe fn symbol_unchecked(self, sa_idx: usize, depth: usize) -> u8 {
         let suffix_pos = unsafe { *self.suffix_array.get_unchecked(sa_idx) as usize };
-        self.sequence
+        let symbol = self
+            .sequence
             .get(suffix_pos.saturating_add(depth))
             .copied()
-            .unwrap_or(SENTINEL)
+            .unwrap_or(SENTINEL);
+        (symbol != SENTINEL).then(|| Base::from_u8(symbol))
     }
 }
 
@@ -239,6 +278,8 @@ fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<V
 
 #[cfg(test)]
 mod tests {
+    use rkyv::rancor::{self, BoxedError};
+
     use super::*;
 
     #[test]
@@ -274,5 +315,18 @@ mod tests {
             }
         }
         assert_eq!(view.partition::<4>(&range, 1), expected);
+    }
+
+    #[test]
+    fn archived_verify_rejects_sequence_sa_length_mismatch() {
+        let forged = IndexedSequence {
+            sequence: vec![1, SENTINEL],
+            suffix_array: vec![0],
+        };
+        let bytes = rkyv::to_bytes::<rancor::Error>(&forged).unwrap();
+        let Err(err) = rkyv::access::<ArchivedIndexedSequence, BoxedError>(&bytes) else {
+            panic!("accepted mismatched sequence and suffix array lengths");
+        };
+        assert!(err.to_string().contains("sequence/SA length mismatch"));
     }
 }

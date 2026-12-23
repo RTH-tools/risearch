@@ -11,7 +11,7 @@ use pyo3::types::{PyCapsule, PyDict};
 use risearch::fastx::read_sequences;
 use risearch::{
     run_search, DsmId, Energy, ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, SeedConfig,
-    TargetRegistry,
+    TargetIndex,
 };
 
 use crate::arrow::ArrowSink;
@@ -56,18 +56,14 @@ impl PySearchResult {
     }
 }
 
-// =============================================================================
-// PyTargetRegistry
-// =============================================================================
-
 /// An mmap-backed target index for interaction search.
 ///
 /// Build once with `risearch.index()`, then reuse across many `search()` calls.
-#[pyclass(name = "TargetRegistry", module = "risearch")]
-pub struct PyTargetRegistry(TargetRegistry);
+#[pyclass(name = "TargetIndex", module = "risearch")]
+pub struct PyTargetIndex(TargetIndex);
 
 #[pymethods]
-impl PyTargetRegistry {
+impl PyTargetIndex {
     /// Load a pre-built index from disk.
     ///
     /// Parameters
@@ -85,12 +81,12 @@ impl PyTargetRegistry {
     fn open(py: Python<'_>, path: PathBuf) -> Result<Self> {
         // Archive validation is rayon-parallel: a worker that logs deadlocks if
         // this thread holds the GIL.
-        let targets = py.detach(|| TargetRegistry::open(&path))?;
-        Ok(PyTargetRegistry(targets))
+        let targets = py.detach(|| TargetIndex::open(&path))?;
+        Ok(PyTargetIndex(targets))
     }
 
     fn __repr__(&self) -> String {
-        format!("TargetRegistry(targets={})", self.0.len())
+        format!("TargetIndex(targets={})", self.0.target_count())
     }
 }
 
@@ -148,7 +144,7 @@ fn build_index(
     let threads = thread_count(threads)?;
     py.detach(|| {
         let targets = read_sequences(&fasta)?;
-        TargetRegistry::build_to(targets, threads, &output)
+        TargetIndex::build(targets, threads)?.write(&output)
     })?;
     Ok(())
 }
@@ -159,8 +155,8 @@ fn build_index(
 /// ----------
 /// query : list[str | os.PathLike]
 ///     One or more FASTA files containing query sequences.
-/// target : TargetRegistry
-///     Pre-loaded target index (from `TargetRegistry.open()`).
+/// target : TargetIndex
+///     Pre-loaded target index (from `TargetIndex.open()`).
 /// alignment : bool
 ///     Populate the `alignment` column. Set False to skip DP traceback when
 ///     only coordinates and energies are needed; the column becomes all-null.
@@ -206,7 +202,7 @@ fn build_index(
 fn search(
     py: Python<'_>,
     query: Vec<PathBuf>,
-    target: &PyTargetRegistry,
+    target: &PyTargetIndex,
     seed_length: Option<i64>,
     seed_start: Option<i64>,
     seed_end: Option<i64>,
@@ -332,7 +328,7 @@ mod _native {
     use pyo3::prelude::*;
 
     #[pymodule_export]
-    use super::{_default_options, build_index, search, PySearchResult, PyTargetRegistry};
+    use super::{_default_options, build_index, search, PySearchResult, PyTargetIndex};
 
     #[pymodule_init]
     fn init(_m: &Bound<'_, PyModule>) -> PyResult<()> {

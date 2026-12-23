@@ -15,7 +15,7 @@ use risearch::seed::seed_query;
 use risearch::seq::Sequence;
 use risearch::types::{Base, DsmId, Strand};
 use risearch::Energy;
-use risearch::TargetRegistry;
+use risearch::TargetIndex;
 use risearch::VecSink;
 
 struct SimpleLcg {
@@ -47,7 +47,7 @@ impl SimpleLcg {
 
 struct ProductionSearchDataset {
     queries: Vec<(String, Sequence)>,
-    targets: TargetRegistry,
+    targets: TargetIndex,
 }
 
 fn generate_sequence(len: usize, seed: u64) -> Sequence {
@@ -94,7 +94,7 @@ fn build_production_dataset(
         .enumerate()
         .map(|(idx, seq)| (format!("t{idx}"), seq.clone()))
         .collect();
-    let store = TargetRegistry::build(named_targets, None).expect("build target index");
+    let store = TargetIndex::build(named_targets, None).expect("build target index");
 
     ProductionSearchDataset {
         queries,
@@ -124,7 +124,7 @@ fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
 
 fn seed_counts(
     queries: &[(String, Sequence)],
-    targets: &TargetRegistry,
+    targets: &TargetIndex,
     config: &SeedConfig,
 ) -> (usize, usize) {
     let (mut forward, mut reverse) = (0, 0);

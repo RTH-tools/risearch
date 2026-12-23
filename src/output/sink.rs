@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::error::Result;
 
 use crate::config::{OutputConfig, OutputFormat};
-use crate::index::store::TargetRegistry;
+use crate::index::TargetIndex;
 use crate::output::format::format_hit_into;
 use crate::output::writer::{build_multifile_paths, OutputWriter};
 use crate::search::{HitSink, SearchHit};
@@ -22,7 +22,7 @@ use crate::seq::Sequence;
 /// after the search returns.
 pub struct TextSink<'a> {
     queries: &'a [(String, Sequence)],
-    targets: &'a TargetRegistry,
+    targets: &'a TargetIndex,
     format: OutputFormat,
     out: OutputWriter,
 }
@@ -36,7 +36,7 @@ impl<'a> TextSink<'a> {
     /// sequences.
     pub fn new(
         queries: &'a [(String, Sequence)],
-        targets: &'a TargetRegistry,
+        targets: &'a TargetIndex,
         output: &OutputConfig,
         output_path: &Path,
     ) -> Result<Self> {
@@ -69,17 +69,15 @@ impl HitSink for TextSink<'_> {
         }
         let q_name = &self.queries[query_idx].0;
 
-        // Loop-invariant: rebuilding it per hit re-enters the rkyv root.
-        let tview = self.targets.view();
-
         // `format_hit_into` reserves per hit, so the buffer sizes itself.
         let mut block = Vec::new();
         for hit in &hits {
             let target_idx = hit.target_idx as usize;
-            let target = tview.target(target_idx, hit.strand);
+            let target = self.targets.target(target_idx, hit.strand);
             let target_range =
-                tview.map_target_range(target_idx, hit.strand, hit.target_range.clone());
-            let t_name = self.targets.get_name(target_idx);
+                self.targets
+                    .switch_frame(target_idx, hit.strand, hit.target_range.clone());
+            let t_name = self.targets.get_id(target_idx);
             format_hit_into(
                 &mut block,
                 hit,
@@ -116,9 +114,9 @@ mod tests {
         read_sequences_from(b">q1\nAAAA\n>q2\nCCCC\n>q3\nAAAAA\n".as_slice(), "inline").unwrap()
     }
 
-    fn targets() -> TargetRegistry {
+    fn targets() -> TargetIndex {
         let records = read_sequences_from(b">t\nUUUUUUUU\n".as_slice(), "inline").unwrap();
-        TargetRegistry::build(records, None).unwrap()
+        TargetIndex::build(records, None).unwrap()
     }
 
     /// A four-base hit of query `query_idx` on the only target, from `t_start`.

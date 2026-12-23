@@ -14,7 +14,7 @@ use super::test_support::{
 };
 use super::SearchHit;
 use crate::types::Strand;
-use crate::{SearchConfig, Sequence, TargetRegistry};
+use crate::{SearchConfig, Sequence, TargetIndex};
 use rstest::rstest;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -22,14 +22,14 @@ use std::num::NonZeroUsize;
 fn hit_keys(
     hits: Vec<SearchHit>,
     queries: &[(String, Sequence)],
-    targets: &TargetRegistry,
+    targets: &TargetIndex,
 ) -> Vec<impl Ord + std::fmt::Debug> {
     let mut keys: Vec<_> = hits
         .iter()
         .map(|hit| {
             (
                 queries[hit.query_idx as usize].0.clone(),
-                targets.get_name(hit.target_idx as usize).to_string(),
+                targets.get_id(hit.target_idx as usize).to_string(),
                 (hit.query_range.start, hit.query_range.end),
                 (hit.target_range.start, hit.target_range.end),
                 hit.strand,
@@ -58,7 +58,7 @@ fn record_grouping_preserves_named_hits(
     #[values(1, 4, 7)] group_size: usize,
 ) {
     let config = preset();
-    let combined = TargetRegistry::build(TARGET_RECORDS.clone(), Some(NonZeroUsize::MIN)).unwrap();
+    let combined = TargetIndex::build(TARGET_RECORDS.clone(), Some(NonZeroUsize::MIN)).unwrap();
 
     let hits = search(&QUERIES, &combined, &config).unwrap();
     let touched: HashSet<_> = hits.iter().map(|hit| hit.target_idx as usize).collect();
@@ -70,7 +70,7 @@ fn record_grouping_preserves_named_hits(
 
     let mut grouped = Vec::new();
     for group in TARGET_RECORDS.chunks(group_size) {
-        let part = TargetRegistry::build(group.to_vec(), Some(NonZeroUsize::MIN)).unwrap();
+        let part = TargetIndex::build(group.to_vec(), Some(NonZeroUsize::MIN)).unwrap();
         grouped.extend(hit_keys(
             search(&QUERIES, &part, &config).unwrap(),
             &QUERIES,
@@ -224,7 +224,7 @@ fn reverse_complemented_targets_mirror_named_hits(
             (name.clone(), Sequence::from(flipped))
         })
         .collect();
-    let flipped = TargetRegistry::build(flipped_records, Some(NonZeroUsize::MIN)).unwrap();
+    let flipped = TargetIndex::build(flipped_records, Some(NonZeroUsize::MIN)).unwrap();
 
     let mirrored = search(&QUERIES, &flipped, &config)
         .unwrap()

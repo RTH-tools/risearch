@@ -37,11 +37,11 @@ def target_index(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def store(target_index):
-    return risearch.TargetRegistry.open(target_index)
+    return risearch.TargetIndex.open(target_index)
 
 
 # ---------------------------------------------------------------------------
-# index / TargetRegistry.open
+# index / TargetIndex.open
 # ---------------------------------------------------------------------------
 
 
@@ -49,6 +49,12 @@ def test_index_creates_file(tmp_path):
     idx = tmp_path / "out.idx"
     risearch.index(TARGET_FA, idx)
     assert idx.exists() and idx.stat().st_size > 0
+
+
+def test_index_checks_the_output_directory_first(tmp_path):
+    """The FASTA is missing too, so the message shows which check ran first."""
+    with pytest.raises(FileNotFoundError, match="no such output directory"):
+        risearch.index(tmp_path / "absent.fa", tmp_path / "missing" / "out.idx")
 
 
 def test_target_registry_repr_shows_count(store):
@@ -137,7 +143,7 @@ def test_seed_length_and_wobble_select_the_specified_spans(tmp_path):
     query.write_text(">q\nAGG\n")
     target.write_text(">t\nUUU\n")
     risearch.index(target, index)
-    store = risearch.TargetRegistry.open(index)
+    store = risearch.TargetIndex.open(index)
     all_spans = [
         (0, 1, 0, 1, "+"),
         (0, 1, 1, 2, "+"),
@@ -235,10 +241,10 @@ def test_fastq_and_gzip_preserve_fasta_search_results(tmp_path, fastq, compresse
     risearch.index(variant_target, variant_index)
     options = dict(seed_length=2, max_extension=2, energy_threshold=100.0)
     expected = risearch.search(
-        plain_query, risearch.TargetRegistry.open(plain_index), **options
+        plain_query, risearch.TargetIndex.open(plain_index), **options
     )
     actual = risearch.search(
-        variant_query, risearch.TargetRegistry.open(variant_index), **options
+        variant_query, risearch.TargetIndex.open(variant_index), **options
     )
     assert set(expected["query_name"]) == {"q-a", "q-c"}
     assert_frame_equal(expected.sort(SORT_COLS), actual.sort(SORT_COLS))
@@ -331,14 +337,14 @@ def test_fasta_case_wrapping_and_tu_spelling_preserve_hits(tmp_path):
     risearch.index(target_variant, variant_index, threads=1)
     plain = risearch.search(
         query_plain,
-        risearch.TargetRegistry.open(plain_index),
+        risearch.TargetIndex.open(plain_index),
         seed_length=2,
         max_extension=2,
         energy_threshold=100.0,
     )
     variant = risearch.search(
         query_variant,
-        risearch.TargetRegistry.open(variant_index),
+        risearch.TargetIndex.open(variant_index),
         seed_length=2,
         max_extension=2,
         energy_threshold=100.0,
@@ -417,7 +423,7 @@ def test_python_search_matches_cli_minimal_fixture(tmp_path):
 
     python = risearch.search(
         query,
-        risearch.TargetRegistry.open(index),
+        risearch.TargetIndex.open(index),
         seed_length=2,
         max_extension=2,
         energy_threshold=100.0,
@@ -461,7 +467,7 @@ def test_excessive_max_extension_raises(store):
 
 
 def test_public_objects_identify_as_risearch():
-    assert risearch.TargetRegistry.__module__ == "risearch"
+    assert risearch.TargetIndex.__module__ == "risearch"
     assert risearch.index.__name__ == "index"
 
 
@@ -541,7 +547,7 @@ def test_explicit_temperature_with_custom_table_warns(store, tmp_path, caplog):
 def test_missing_index_raises_file_not_found(tmp_path):
     """An absent index is an OS-level miss, not a risearch-specific failure."""
     with pytest.raises(FileNotFoundError):
-        risearch.TargetRegistry.open(tmp_path / "absent.idx")
+        risearch.TargetIndex.open(tmp_path / "absent.idx")
 
 
 def test_corrupt_index_raises_value_error(tmp_path):
@@ -549,7 +555,7 @@ def test_corrupt_index_raises_value_error(tmp_path):
     bogus = tmp_path / "bogus.idx"
     bogus.write_bytes(b"definitely not a risearch index")
     with pytest.raises(ValueError):
-        risearch.TargetRegistry.open(bogus)
+        risearch.TargetIndex.open(bogus)
 
 
 def test_missing_query_file_raises_file_not_found(store):

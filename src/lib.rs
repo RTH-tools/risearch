@@ -9,10 +9,10 @@
 //! use std::path::Path;
 //!
 //! use risearch::fastx::read_sequences;
-//! use risearch::TargetRegistry;
+//! use risearch::TargetIndex;
 //!
 //! let targets = read_sequences(Path::new("targets.fa"))?;
-//! TargetRegistry::build_to(targets, None, Path::new("targets.idx"))?;
+//! TargetIndex::build(targets, None)?.write(Path::new("targets.idx"))?;
 //! # Ok::<(), risearch::Error>(())
 //! ```
 //!
@@ -22,17 +22,17 @@
 //! use std::path::Path;
 //!
 //! use risearch::fastx::read_sequences;
-//! use risearch::{run_search, SearchConfig, TargetRegistry, VecSink};
+//! use risearch::{run_search, SearchConfig, TargetIndex, VecSink};
 //!
 //! let opts = SearchConfig::default();
 //! let queries = read_sequences(Path::new("queries.fa"))?;
-//! let targets = TargetRegistry::open(Path::new("targets.idx"))?;
+//! let targets = TargetIndex::open(Path::new("targets.idx"))?;
 //!
 //! let sink = VecSink::default();
 //! run_search(&queries, &targets, &opts, &sink)?;
 //!
 //! for hit in sink.into_hits() {
-//!     println!("{}\t{}", targets.get_name(hit.target_idx as usize), hit.energy);
+//!     println!("{}\t{}", targets.get_id(hit.target_idx as usize), hit.energy);
 //! }
 //! # Ok::<(), risearch::Error>(())
 //! ```
@@ -48,7 +48,7 @@
 //! # Threads
 //!
 //! Index construction is parallel only through OpenMP (the `openmp` feature);
-//! its thread count is the `threads` argument of [`TargetRegistry::build`].
+//! its thread count is the `threads` argument of [`TargetIndex::build`].
 //! Everything else parallel — query preparation, index validation, search — runs
 //! on the caller's rayon pool: the global pool, or the one entered with
 //! [`rayon::ThreadPool::install`]. The library never creates or configures a
@@ -75,8 +75,7 @@ pub mod types; // Core domain types
 // Re-exports for convenience
 pub use alignment::{AlignColumn, PairClass};
 pub use error::{Error, Result};
-pub use index::store::TargetRegistry;
-pub use index::TargetView;
+pub use index::TargetIndex;
 pub use seq::Sequence;
 pub use types::{Base, Energy, Strand};
 

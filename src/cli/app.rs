@@ -10,7 +10,7 @@ use log::{debug, info, trace};
 use crate::cli::args::validate_output_parent;
 use risearch::config::STDIO;
 use risearch::fastx::{read_sequences, read_sequences_from};
-use risearch::{output, search, Sequence, TargetRegistry};
+use risearch::{output, search, Sequence, TargetIndex};
 
 use crate::cli::{Cli, Commands, SearchArgs};
 
@@ -27,7 +27,8 @@ fn cmd_index(input: &Path, output: &Path, threads: Option<NonZeroUsize>) -> Resu
     info!("Creating index: {:?} -> {:?}", input, output);
     validate_output_parent(output)?;
     let targets = read_input(input).context("Failed to read targets")?;
-    TargetRegistry::build_to(targets, threads, output).context("Failed to create index")?;
+    let index = TargetIndex::build(targets, threads).context("Failed to create index")?;
+    index.write(output).context("Failed to write index")?;
     info!("Index saved to {:?}", output);
     Ok(())
 }
@@ -45,8 +46,8 @@ fn cmd_search(cmd: SearchArgs) -> Result<()> {
     info!("Loaded {} queries", queries.len());
 
     debug!("Loading target index from {:?}", target_path);
-    let targets = TargetRegistry::open(target_path).context("Failed to load index")?;
-    trace!("Index loaded: {} targets", targets.len());
+    let targets = TargetIndex::open(target_path).context("Failed to load index")?;
+    trace!("Index loaded: {} targets", targets.target_count());
 
     debug!("Starting search...");
 
