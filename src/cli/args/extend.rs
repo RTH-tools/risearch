@@ -1,5 +1,5 @@
-use risearch::config::{ExtendConfig, MAX_EXTENSION, UNLIMITED_EXTENSION};
-use risearch::dp::MAX_EXT;
+use risearch::config::{ExtendConfig, UNLIMITED_EXTENSION};
+use risearch::search::MAX_EXTENSION;
 
 /// Arguments for seed extension strategy
 #[derive(clap::Args, Debug, Clone)]
@@ -16,7 +16,7 @@ pub(crate) struct ExtendArgs {
             "Bases to extend on each seed side; 0 keeps the seed alone, {UNLIMITED_EXTENSION} spans \
              the whole query\n\n\
              -l N adds at most N bases on each side; \
-             {UNLIMITED_EXTENSION} rejects queries longer than {MAX_EXT} nt, so pass \
+             {UNLIMITED_EXTENSION} rejects queries longer than {MAX_EXTENSION} nt, so pass \
              -l {MAX_EXTENSION} or less for those."
         ),
         default_value_t = ExtendConfig::default().max_extension,

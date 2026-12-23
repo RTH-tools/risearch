@@ -10,7 +10,6 @@
 use std::ops::Range;
 use std::path::Path;
 
-use crate::dp::MAX_EXT;
 use crate::dsm::DsmRegistry;
 use crate::error::{Error, Result};
 use crate::types::{DsmId, Energy};
@@ -32,8 +31,6 @@ pub const MAX_TEMPERATURE_C: i32 = 50;
 
 /// [`ExtendConfig::max_extension`] sentinel: extend across the whole query.
 pub const UNLIMITED_EXTENSION: i32 = -1;
-/// Largest [`ExtendConfig::max_extension`] per side; the DP window also holds the seed's edge base.
-pub const MAX_EXTENSION: i32 = MAX_EXT as i32 - 1;
 
 /// Path that stands for stdin when reading and stdout when writing.
 pub const STDIO: &str = "-";
@@ -287,8 +284,11 @@ impl ScoreConfig {
 #[derive(Debug, Clone)]
 pub struct ExtendConfig {
     /// Max extension length on the seed (do DP for max this length up- and downstream of seed).
-    /// Negative = unlimited: extend across the whole query. Queries longer than
-    /// MAX_EXT per side are rejected rather than silently clamped.
+    /// [`UNLIMITED_EXTENSION`] extends across the whole query.
+    ///
+    /// A query that could extend by more than
+    /// [`MAX_EXTENSION`](crate::search::MAX_EXTENSION) is rejected by
+    /// [`run_search`](crate::run_search) rather than silently clamped.
     pub max_extension: i32,
 
     /// Record the pairing alignment during DP traceback, populating
@@ -320,11 +320,11 @@ impl ExtendConfig {
         (!self.is_unlimited()).then_some(self.max_extension as usize)
     }
 
-    /// Check `max_extension` is the unlimited sentinel or within the DP cap.
+    /// Check `max_extension` is the unlimited sentinel or a number of bases.
     pub fn validate(&self) -> Result<()> {
-        if !(UNLIMITED_EXTENSION..=MAX_EXTENSION).contains(&self.max_extension) {
+        if self.max_extension < UNLIMITED_EXTENSION {
             return Err(Error::Config(format!(
-                "max extension must be {UNLIMITED_EXTENSION} (unlimited) or between 0 and {MAX_EXTENSION}, got {}",
+                "max extension must be {UNLIMITED_EXTENSION} (unlimited) or at least 0, got {}",
                 self.max_extension
             )));
         }

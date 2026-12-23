@@ -2,7 +2,6 @@
 mod tests {
     use crate::config::{
         ExtendConfig, OutputFormat, ScoreConfig, SearchConfig, SeedConfig, DEFAULT_SEED_LEN,
-        MAX_EXTENSION,
     };
     use crate::types::{DsmId, Energy};
 
@@ -200,24 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn extension_validation_accepts_only_the_documented_sentinel_and_range() {
-        for value in [-1, 0, MAX_EXTENSION] {
+    fn extension_validation_accepts_only_the_sentinel_and_base_counts() {
+        let validate = |max_extension| {
             ExtendConfig {
-                max_extension: value,
+                max_extension,
                 ..Default::default()
             }
             .validate()
-            .expect("valid extension");
-        }
-
-        for value in [-2, MAX_EXTENSION + 1] {
-            assert!(ExtendConfig {
-                max_extension: value,
-                ..Default::default()
-            }
-            .validate()
-            .is_err());
-        }
+        };
+        assert!(validate(-1).is_ok());
+        assert!(validate(0).is_ok());
+        assert!(validate(-2).is_err());
     }
 
     #[test]

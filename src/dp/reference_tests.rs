@@ -434,12 +434,13 @@ fn assert_extension_matches(
     best
 }
 
-/// Domain boundaries: `MAX_EXT`-length windows and extreme transition scores.
+/// Domain boundaries: windows `MAX_EXT` past the anchor and extreme transition
+/// scores.
 ///
-/// Lengths cover `MAX_EXT`, one below it, the three small windows with their own
-/// code paths, and zero. Two scales bracket the arithmetic: `scale == 1` for
-/// readable off-by-one diagnostics, and `scale == MAX_TRANSITION_SCORE` where a
-/// 256-long window accumulates close to `NEG_INF`'s headroom limit.
+/// Lengths cover the longest window, one below it, the three small windows with
+/// their own code paths, and zero. Two scales bracket the arithmetic: `scale == 1`
+/// for readable off-by-one diagnostics, and `scale == MAX_TRANSITION_SCORE` where
+/// the longest window accumulates close to `NEG_INF`'s headroom limit.
 #[test]
 fn boundary_dimensions_and_extreme_scores_match_wide_reference() {
     // One engine across both scales, so its grid carries cells of the other table.
@@ -457,8 +458,8 @@ fn boundary_dimensions_and_extreme_scores_match_wide_reference() {
             }
         }
         engine.scoring = ScoringModel::new(&table, Energy(0), Energy(0));
-        for qlen in [256, 1, 3, 0, 255, 2, 4] {
-            for tlen in [0, 256, 2, 255, 1, 4, 3] {
+        for qlen in [257, 1, 3, 0, 256, 2, 4] {
+            for tlen in [0, 257, 2, 256, 1, 4, 3] {
                 let query: Vec<_> = (0..qlen).map(|i| 1 + (i % 5) as u8).collect();
                 let target: Vec<_> = (0..tlen).map(|i| 5 - (i % 5) as u8).collect();
                 let (reference, expected, trace) = naive_gotoh(&query, &target, &table);

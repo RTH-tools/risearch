@@ -19,9 +19,9 @@ use log::{debug, info};
 use rayon::prelude::*;
 
 use self::extension::ExtensionEngine;
+pub use self::extension::MAX_EXTENSION;
 use crate::alignment::AlignColumn;
-use crate::config::{SearchConfig, MAX_EXTENSION};
-use crate::dp::MAX_EXT;
+use crate::config::SearchConfig;
 use crate::dsm::ScoringModel;
 use crate::error::{Error, Result};
 use crate::index::TargetIndex;
@@ -169,7 +169,6 @@ fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Resu
         )));
     }
 
-    let unlimited = opts.extend.is_unlimited();
     let mut seen = HashSet::with_capacity(queries.len());
     for (id, seq) in queries {
         if !seen.insert(id.as_str()) {
@@ -180,10 +179,11 @@ fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Resu
         if seq.is_empty() {
             return Err(Error::Input(format!("Query '{id}' has an empty sequence")));
         }
-        if unlimited && seq.len() > MAX_EXT {
+        let extension = opts.extend.limit().unwrap_or(seq.len());
+        if extension > MAX_EXTENSION {
             return Err(Error::Config(format!(
-                "query '{id}' is {} nt; unlimited extension cannot extend across it ({MAX_EXT} nt cap). \
-                 Set max_extension <= {MAX_EXTENSION} to accept the cap, or shorten the query.",
+                "query '{id}' ({} nt) asks for up to {extension} bases on each side, above the \
+                 limit of {MAX_EXTENSION}. Set max extension to {MAX_EXTENSION} or less.",
                 seq.len()
             )));
         }
@@ -349,7 +349,7 @@ mod tests {
     /// must not reach it.
     #[test]
     fn rejected_run_never_reaches_the_sink() {
-        let queries = records(&[("longq", &"A".repeat(MAX_EXT + 1))]);
+        let queries = records(&[("longq", &"A".repeat(257))]);
         let config = config(|c| c.extend.max_extension = -1);
         let spy = Spy::default();
 
@@ -487,11 +487,6 @@ mod tests {
         );
     }
 
-    // Unlimited extension (`-l -1`) sizes each side to the available query
-    // bases up to `dp::MAX_EXT` rather than using a fixed target-side window.
-    // These tests verify that it bridges a mismatch near the 3' end and rejects
-    // queries longer than `MAX_EXT`.
-
     /// Reverse complement, so `revcomp(q)` forms a full antiparallel duplex with `q`.
     fn revcomp(seq: &str) -> String {
         seq.bytes()
@@ -567,31 +562,25 @@ mod tests {
         );
     }
 
-    /// Queries longer than `MAX_EXT` are rejected up front under `-l -1`.
-    #[test]
-    fn unlimited_rejects_a_query_longer_than_the_ceiling() {
-        const N: usize = MAX_EXT + 1;
+    #[rstest]
+    #[case::fixed(20, 256)]
+    #[case::whole_query(256, -1)]
+    fn the_longest_extension_is_accepted(#[case] query_len: usize, #[case] max_extension: i32) {
+        let query = pseudo_random_rna(query_len, 0x5151_2323);
+        let config = config(|c| c.extend.max_extension = max_extension);
 
-        let query = pseudo_random_rna(N, 0x5151_2323);
-        let target = revcomp(&query);
-
-        let err = search_pair(&query, &target, &config(|c| c.extend.max_extension = -1))
-            .expect_err("`-l -1` must reject a query longer than MAX_EXT");
-
-        assert!(
-            err.to_string().contains("cannot extend across it"),
-            "unexpected error message: {err}"
-        );
+        search_pair(&query, &revcomp(&query), &config).unwrap();
     }
 
-    /// Queries of length `MAX_EXT` are accepted under `-l -1`.
-    #[test]
-    fn unlimited_accepts_a_query_of_exactly_the_ceiling() {
-        let query = pseudo_random_rna(MAX_EXT, 0x5151_2323);
-        let target = revcomp(&query);
+    #[rstest]
+    #[case::fixed(20, 257)]
+    #[case::whole_query(257, -1)]
+    fn one_base_more_is_rejected(#[case] query_len: usize, #[case] max_extension: i32) {
+        let query = pseudo_random_rna(query_len, 0x5151_2323);
+        let config = config(|c| c.extend.max_extension = max_extension);
 
-        search_pair(&query, &target, &config(|c| c.extend.max_extension = -1))
-            .expect("a query of exactly MAX_EXT must be accepted");
+        let err = search_pair(&query, &revcomp(&query), &config).unwrap_err();
+        assert!(err.to_string().contains("up to 257 bases"), "{err}");
     }
 
     /// Search one raw query against one raw target.

@@ -14,12 +14,10 @@ pub mod scoring;
 pub use scoring::{GotohRowProfile, GotohScoring};
 use std::cmp::max;
 
-/// Maximum window length, per side, that [`gotoh::Gotoh::extend`] accepts.
+/// Most symbols past the anchor, per side, that [`gotoh::Gotoh::extend`] accepts.
 ///
-/// Matches the typical max_ext parameter (100-200 symbols). Public because it is
-/// a precondition of `extend`: the NEG_INF drift proof below is only valid
-/// within this bound.
-pub const MAX_EXT: usize = 256;
+/// The NEG_INF drift proof below is only valid within this bound.
+pub(crate) const MAX_EXT: usize = 256;
 
 /// One step in a Gotoh traceback, named for the active DP state.
 ///
@@ -54,8 +52,8 @@ pub(crate) const MAX_TRANSITION_SCORE: i64 = 1_200_000;
 
 // Compile-time proof that NEG_INF arithmetic is safe for MAX_EXT.
 const _: () = {
-    // Longest path through MAX_EXT x MAX_EXT grid
-    let max_drift = 2 * MAX_EXT as i64 * MAX_TRANSITION_SCORE;
+    // Longest path: MAX_EXT steps on each side, then the boundary
+    let max_drift = (2 * MAX_EXT as i64 + 1) * MAX_TRANSITION_SCORE;
     let neg_inf_abs = -(NEG_INF as i64);
 
     // Invalid scores must stay below valid range after max positive drift

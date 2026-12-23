@@ -8,6 +8,9 @@ use crate::index::IndexedSequenceView;
 use crate::seed::SeedHit;
 use crate::types::{Base, Energy};
 
+/// Most bases a seed can grow by on each side.
+pub const MAX_EXTENSION: usize = GotohModel::MAX_EXT;
+
 /// Target range addresses the stored sequence; FASTA conversion is the caller's job.
 pub(super) struct SeedExtension {
     pub(super) query_range: Range<usize>,
@@ -32,7 +35,8 @@ pub(super) struct ExtensionEngine {
 
 impl ExtensionEngine {
     /// `max_extension` bounds the bases added on each side. With `None`, a side
-    /// reads as many target bases as it has query bases.
+    /// reads as many target bases as it has query bases. Neither may exceed
+    /// [`MAX_EXTENSION`].
     pub(super) fn new(max_extension: Option<usize>, model: &ScoringModel) -> Self {
         Self {
             left: Gotoh::new(&model.transpose()),

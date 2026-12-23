@@ -36,6 +36,9 @@ pub struct Gotoh<S: GotohScoring> {
 }
 
 impl<S: GotohScoring> Gotoh<S> {
+    /// Most symbols a window may hold past its anchor.
+    pub(crate) const MAX_EXT: usize = MAX_EXT;
+
     /// Create a new Gotoh engine for the given scoring source.
     pub fn new(scoring: &S) -> Self
     where
@@ -52,8 +55,8 @@ impl<S: GotohScoring> Gotoh<S> {
     /// DP forward pass over one extension window.
     ///
     /// `q` and `t` yield rank-indexed symbols in DP order: position 0 is the
-    /// anchor column at the seed boundary. Neither may exceed [`MAX_EXT`]: the
-    /// NEG_INF drift proof is only valid within that bound.
+    /// anchor column at the seed boundary. Neither may go more than `MAX_EXT`
+    /// past it: the NEG_INF drift proof is only valid within that bound.
     #[cfg_attr(feature = "prof", inline(never))]
     pub fn extend(
         &mut self,
@@ -66,7 +69,7 @@ impl<S: GotohScoring> Gotoh<S> {
         trace!("q_len={q_len} t_len={t_len}");
 
         debug_assert!(
-            q_len <= MAX_EXT && t_len <= MAX_EXT,
+            q_len <= 1 + MAX_EXT && t_len <= 1 + MAX_EXT,
             "DP window exceeds MAX_EXT: {q_len}x{t_len}"
         );
 
