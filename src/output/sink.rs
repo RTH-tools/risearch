@@ -6,7 +6,7 @@ use crate::error::Result;
 
 use crate::config::{OutputConfig, OutputFormat};
 use crate::index::TargetIndex;
-use crate::output::format::format_hit_into;
+use crate::output::format::{format_hit_into, BINDING_SITE_FLANK_LEN};
 use crate::output::writer::{build_multifile_paths, OutputWriter};
 use crate::search::{HitSink, SearchHit};
 use crate::seq::Sequence;
@@ -73,20 +73,14 @@ impl HitSink for TextSink<'_> {
         let mut block = Vec::new();
         for hit in &hits {
             let target_idx = hit.target_idx as usize;
-            let target = self.targets.target(target_idx, hit.strand);
-            let target_range =
-                self.targets
-                    .switch_frame(target_idx, hit.strand, hit.target_range.clone());
-            let t_name = self.targets.get_id(target_idx);
-            format_hit_into(
-                &mut block,
-                hit,
-                q_name,
-                t_name,
-                target,
-                target_range,
-                self.format,
+            let flanks = self.targets.flanks(
+                target_idx,
+                hit.strand,
+                hit.target_range.clone(),
+                BINDING_SITE_FLANK_LEN,
             );
+            let t_name = self.targets.get_id(target_idx);
+            format_hit_into(&mut block, hit, q_name, t_name, flanks, self.format);
         }
 
         // Rendering above is off-lock; the writer sees one bulk write per query.

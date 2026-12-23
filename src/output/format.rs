@@ -1,11 +1,9 @@
-use std::ops::Range;
-
 use crate::alignment::{fingerprint_symbols, AlignColumn};
 use crate::config::OutputFormat;
 use crate::search::SearchHit;
 use crate::types::Base;
 
-const BINDING_SITE_FLANK_LEN: usize = 20;
+pub(super) const BINDING_SITE_FLANK_LEN: usize = 20;
 
 struct TsvLine<'a> {
     buf: &'a mut Vec<u8>,
@@ -45,14 +43,14 @@ impl<'a> TsvLine<'a> {
     }
 }
 
+/// `flanks` are the target's 5' and 3' sides, each read outward from the hit.
 #[inline]
 pub fn format_hit_into(
     out: &mut Vec<u8>,
     hit: &SearchHit,
     q_name: &str,
     t_name: &str,
-    target: &[Base],
-    target_range: Range<usize>,
+    flanks: (impl Iterator<Item = Base>, impl Iterator<Item = Base>),
     format: OutputFormat,
 ) {
     // Uninitialized 40-byte stack array; there is nothing to amortize by
@@ -73,7 +71,7 @@ pub fn format_hit_into(
 
     let mut row = TsvLine::new(out);
     write_base_fields(&mut row, &mut itoa, hit, q_name, t_name);
-    write_extended_fields(&mut row, hit, target, target_range, format);
+    write_extended_fields(&mut row, hit, flanks, format);
     row.finish();
 }
 
@@ -99,8 +97,7 @@ fn write_base_fields(
 fn write_extended_fields(
     row: &mut TsvLine<'_>,
     hit: &SearchHit,
-    target: &[Base],
-    target_range: Range<usize>,
+    (flank_5, flank_3): (impl Iterator<Item = Base>, impl Iterator<Item = Base>),
     format: OutputFormat,
 ) {
     let alignment = hit.alignment.as_ref();
@@ -120,15 +117,9 @@ fn write_extended_fields(
             }
         });
 
-        // The physical duplex target runs 3'->5': bases after the site are its
-        // 5' flank, while the 3' flank runs backward through the preceding bases.
         // Legacy -p3 reports the 5' flank first, then the 3'.
-        let before = &target[..target_range.start];
-        let after = &target[target_range.end..];
-        let flank_5 = &after[..after.len().min(BINDING_SITE_FLANK_LEN)];
-        let flank_3 = &before[before.len().saturating_sub(BINDING_SITE_FLANK_LEN)..];
-        row.field_with(|buf| buf.extend(flank_5.iter().map(|base| base.to_byte())));
-        row.field_with(|buf| buf.extend(flank_3.iter().rev().map(|base| base.to_byte())));
+        row.field_with(|buf| buf.extend(flank_5.map(Base::to_byte)));
+        row.field_with(|buf| buf.extend(flank_3.map(Base::to_byte)));
     }
 }
 
@@ -202,7 +193,8 @@ mod tests {
             alignment: Some(Box::new(alignment)),
         };
         let mut out = Vec::new();
-        format_hit_into(&mut out, &hit, "q", "t", &[], 0..0, OutputFormat::Detailed);
+        let flanks = (std::iter::empty(), std::iter::empty());
+        format_hit_into(&mut out, &hit, "q", "t", flanks, OutputFormat::Detailed);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "acgug-ca\n||:   | \nuguu-aga\nq\t3\t9\tt\t11\t17\t-\t-12.34\n"
@@ -210,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn binding_site_writes_physical_five_prime_then_three_prime_flank() {
+    fn binding_site_writes_the_five_prime_then_the_three_prime_flank() {
         let hit = SearchHit {
             query_idx: 0,
             target_idx: 0,
@@ -220,18 +212,13 @@ mod tests {
             energy: Energy::from_kcal(0.0),
             alignment: None,
         };
-        let target = [Base::A, Base::C, Base::G, Base::U, Base::A, Base::C];
+        let flanks = (
+            [Base::A, Base::C].into_iter(),
+            [Base::C, Base::A].into_iter(),
+        );
         let mut out = Vec::new();
 
-        format_hit_into(
-            &mut out,
-            &hit,
-            "q",
-            "t",
-            &target,
-            2..4,
-            OutputFormat::BindingSite,
-        );
+        format_hit_into(&mut out, &hit, "q", "t", flanks, OutputFormat::BindingSite);
 
         let text = String::from_utf8(out).unwrap();
         let fields = text.trim_end().split('\t').collect::<Vec<_>>();
@@ -264,7 +251,8 @@ mod tests {
         };
         let mut out = Vec::new();
 
-        format_hit_into(&mut out, &hit, "q", "t", &[], 0..0, OutputFormat::Cigar);
+        let flanks = (std::iter::empty(), std::iter::empty());
+        format_hit_into(&mut out, &hit, "q", "t", flanks, OutputFormat::Cigar);
 
         let text = String::from_utf8(out).unwrap();
         let fields = text.trim_end_matches('\n').split('\t').collect::<Vec<_>>();

@@ -11,9 +11,9 @@ use risearch::output::format::format_hit_into;
 use risearch::search::SearchHit;
 use risearch::types::{Base, Energy, Strand};
 
-fn setup_hit() -> (SearchHit, Vec<Base>, Vec<Base>) {
-    let query = vec![Base::U, Base::G, Base::C, Base::U, Base::G, Base::C];
-    let target = vec![Base::G, Base::U, Base::C, Base::G, Base::U, Base::C];
+fn setup_hit() -> SearchHit {
+    let query = [Base::U, Base::G, Base::C, Base::U, Base::G, Base::C];
+    let target = [Base::G, Base::U, Base::C, Base::G, Base::U, Base::C];
 
     let alignment = query
         .iter()
@@ -23,7 +23,7 @@ fn setup_hit() -> (SearchHit, Vec<Base>, Vec<Base>) {
         .collect::<Vec<_>>()
         .into_boxed_slice();
 
-    let hit = SearchHit {
+    SearchHit {
         query_idx: 0,
         target_idx: 0,
         query_range: 0..6,
@@ -31,13 +31,11 @@ fn setup_hit() -> (SearchHit, Vec<Base>, Vec<Base>) {
         strand: Strand::Forward,
         energy: Energy::from_kcal(-10.5),
         alignment: Some(alignment),
-    };
-
-    (hit, query, target)
+    }
 }
 
 fn bench_format_hit(c: &mut Criterion) {
-    let (hit, _q_seq, target) = setup_hit();
+    let hit = setup_hit();
 
     let mut group = c.benchmark_group("hit_formatting");
 
@@ -60,8 +58,7 @@ fn bench_format_hit(c: &mut Criterion) {
                         &hit,
                         "test_query",
                         "test_target",
-                        &target,
-                        0..target.len(),
+                        (std::iter::empty(), std::iter::empty()),
                         fmt,
                     );
                     black_box(&out);

@@ -234,6 +234,29 @@ impl TargetIndex {
         }
     }
 
+    /// Up to `max_len` bases on either side of a FASTA range, read outward from it.
+    ///
+    /// Returns the 5' side, then the 3' side. Strands are stored 3'->5', so the
+    /// 5' side is what follows the range.
+    pub(crate) fn flanks(
+        &self,
+        target_idx: usize,
+        strand: Strand,
+        fasta: Range<usize>,
+        max_len: usize,
+    ) -> (
+        impl Iterator<Item = Base> + '_,
+        impl Iterator<Item = Base> + '_,
+    ) {
+        let range = self.switch_frame(target_idx, strand, fasta);
+        let bases = self.target(target_idx, strand);
+        let (before, after) = (&bases[..range.start], &bases[range.end..]);
+        (
+            after.iter().copied().take(max_len),
+            before.iter().rev().copied().take(max_len),
+        )
+    }
+
     /// Map a global sequence position to `(target_idx, strand, local_start)`.
     ///
     /// Returns `None` if it falls on a sentinel, out of bounds, or has fewer than
@@ -578,6 +601,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(index.locate(pos, 2), expected);
+    }
+
+    // Around the G of AAGCU. The reverse strand reads the complement.
+    #[rstest]
+    #[case::forward(Strand::Forward, [Base::A, Base::A], [Base::C, Base::U])]
+    #[case::reverse(Strand::Reverse, [Base::G, Base::A], [Base::U, Base::U])]
+    fn flanks_read_outward_and_stay_inside_the_target(
+        #[case] strand: Strand,
+        #[case] five_prime: [Base; 2],
+        #[case] three_prime: [Base; 2],
+    ) {
+        let filler = Sequence::from(vec![Base::N; 3]);
+        let target = Sequence::try_from(b"AAGCU".as_slice()).unwrap();
+        let index = TargetIndex::build(
+            vec![
+                ("before".into(), filler.clone()),
+                ("t".into(), target),
+                ("after".into(), filler),
+            ],
+            None,
+        )
+        .unwrap();
+
+        for max_len in [1, 2, usize::MAX] {
+            let (five, three) = index.flanks(1, strand, 2..3, max_len);
+            let len = max_len.min(2);
+            assert_eq!(five.collect::<Vec<_>>(), five_prime[..len]);
+            assert_eq!(three.collect::<Vec<_>>(), three_prime[..len]);
+        }
     }
 
     #[test]
