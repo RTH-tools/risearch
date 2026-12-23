@@ -1,4 +1,4 @@
-use crate::alignment::{fingerprint_symbols, AlignColumn};
+use crate::alignment::AlignColumn;
 use crate::config::OutputFormat;
 use crate::search::SearchHit;
 use crate::types::Base;
@@ -133,7 +133,7 @@ fn write_alignment_prelude(out: &mut Vec<u8>, hit: &SearchHit) {
     out.push(b'\n');
 
     for column in align {
-        out.push(column.class().alignment_symbol() as u8);
+        out.push(column.connector() as u8);
     }
     out.push(b'\n');
 
@@ -156,7 +156,7 @@ fn append_score_2dp(buf: &mut Vec<u8>, itoa: &mut itoa::Buffer, score: f64) {
 }
 
 fn push_pairing_string(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {
-    buf.extend(fingerprint_symbols(alignment).map(|symbol| symbol as u8));
+    buf.extend(alignment.iter().map(|column| column.code() as u8));
 }
 
 /// The target row, shared by the detailed block and the binding-site column.

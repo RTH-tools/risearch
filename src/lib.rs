@@ -73,7 +73,7 @@ pub mod seq;
 pub mod types; // Core domain types
 
 // Re-exports for convenience
-pub use alignment::{AlignColumn, PairClass};
+pub use alignment::AlignColumn;
 pub use error::{Error, Result};
 pub use index::TargetIndex;
 pub use seq::Sequence;

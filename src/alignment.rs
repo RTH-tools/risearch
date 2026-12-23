@@ -1,48 +1,10 @@
-//! Duplex alignment columns and how each column is classified.
+//! Duplex alignment columns and the characters they are written with.
 //!
 //! Traceback steps resolve into a run of [`AlignColumn`]s in physical duplex
-//! order, each carrying its [`PairClass`].
+//! order.
 
 use crate::dp::TraceOp;
 use crate::types::{Base, PairType};
-
-/// How one duplex column pairs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PairClass {
-    /// Watson-Crick pair: A↔U or C↔G.
-    Canonical,
-    /// G↔U wobble pair.
-    Wobble,
-    /// Both sides consumed, neither canonical nor wobble.
-    Mismatch,
-    /// Target-side insertion: the query side is a gap.
-    TargetBulge,
-    /// Query-side insertion: the target side is a gap.
-    QueryBulge,
-}
-
-impl PairClass {
-    /// Single-character class code used by the detailed output format.
-    pub const fn symbol(self) -> char {
-        match self {
-            Self::Canonical => 'P',
-            Self::Wobble => 'W',
-            Self::Mismatch => 'U',
-            Self::TargetBulge => 'T',
-            Self::QueryBulge => 'Q',
-        }
-    }
-
-    /// Connector drawn between the two strands: `|` for canonical, `:` for
-    /// wobble, blank otherwise.
-    pub const fn alignment_symbol(self) -> char {
-        match self {
-            Self::Canonical => '|',
-            Self::Wobble => ':',
-            _ => ' ',
-        }
-    }
-}
 
 /// One resolved alignment column in physical duplex order.
 ///
@@ -60,17 +22,33 @@ pub enum AlignColumn {
 const _: () = assert!(size_of::<AlignColumn>() == 2);
 
 impl AlignColumn {
-    /// How this column pairs.
+    /// Letter in the pairing string: `P` for a Watson-Crick pair, `W` for a G-U
+    /// wobble, `U` for any other pair, `Q` for an extra query base and `T` for an
+    /// extra target base.
     #[inline]
-    pub const fn class(self) -> PairClass {
+    pub const fn code(self) -> char {
         match self {
             Self::Pair(query, target) => match query.pair_type(target) {
-                PairType::Canonical => PairClass::Canonical,
-                PairType::Wobble => PairClass::Wobble,
-                PairType::Mismatch | PairType::Ambiguous => PairClass::Mismatch,
+                PairType::Canonical => 'P',
+                PairType::Wobble => 'W',
+                PairType::Mismatch | PairType::Ambiguous => 'U',
             },
-            Self::QueryBulge(_) => PairClass::QueryBulge,
-            Self::TargetBulge(_) => PairClass::TargetBulge,
+            Self::QueryBulge(_) => 'Q',
+            Self::TargetBulge(_) => 'T',
+        }
+    }
+
+    /// Connector drawn between the two strands: `|` for a Watson-Crick pair, `:`
+    /// for a G-U wobble, blank otherwise.
+    #[inline]
+    pub const fn connector(self) -> char {
+        match self {
+            Self::Pair(query, target) => match query.pair_type(target) {
+                PairType::Canonical => '|',
+                PairType::Wobble => ':',
+                PairType::Mismatch | PairType::Ambiguous => ' ',
+            },
+            Self::QueryBulge(_) | Self::TargetBulge(_) => ' ',
         }
     }
 
@@ -91,12 +69,6 @@ impl AlignColumn {
             Self::QueryBulge(_) => None,
         }
     }
-}
-
-/// The pairing string of an alignment, one class code per column.
-#[inline]
-pub fn fingerprint_symbols(columns: &[AlignColumn]) -> impl Iterator<Item = char> + '_ {
-    columns.iter().map(|column| column.class().symbol())
 }
 
 /// Resolve a duplex from its two flank tracebacks and the spans they sit in.
@@ -152,49 +124,22 @@ mod tests {
     }
 
     #[test]
-    fn bulge_columns_expose_only_their_consumed_side() {
-        let target_only = AlignColumn::TargetBulge(Base::U);
-        assert_eq!(target_only.class(), PairClass::TargetBulge);
-        assert_eq!(target_only.query(), None);
-        assert_eq!(target_only.target(), Some(Base::U));
-
-        let query_only = AlignColumn::QueryBulge(Base::G);
-        assert_eq!(query_only.class(), PairClass::QueryBulge);
-        assert_eq!(query_only.query(), Some(Base::G));
-        assert_eq!(query_only.target(), None);
-    }
-
-    #[test]
-    fn every_pair_column_classifies_by_pair_type() {
-        const BASES: [Base; 5] = [Base::A, Base::C, Base::G, Base::N, Base::U];
-        for q in BASES {
-            for t in BASES {
-                let expected = match q.pair_type(t) {
-                    PairType::Canonical => PairClass::Canonical,
-                    PairType::Wobble => PairClass::Wobble,
-                    PairType::Mismatch | PairType::Ambiguous => PairClass::Mismatch,
-                };
-                let col = AlignColumn::Pair(q, t);
-                assert_eq!(col.class(), expected, "{q:?}-{t:?}");
-                assert_eq!(col.query(), Some(q));
-                assert_eq!(col.target(), Some(t));
-            }
+    fn a_column_gives_its_bases_letter_and_connector() {
+        use AlignColumn::{Pair, QueryBulge, TargetBulge};
+        use Base::{A, C, G, N, U};
+        for (column, bases, code, connector) in [
+            (Pair(A, U), (Some(A), Some(U)), 'P', '|'),
+            (Pair(G, C), (Some(G), Some(C)), 'P', '|'),
+            (Pair(G, U), (Some(G), Some(U)), 'W', ':'),
+            (Pair(U, G), (Some(U), Some(G)), 'W', ':'),
+            (Pair(A, G), (Some(A), Some(G)), 'U', ' '),
+            (Pair(N, U), (Some(N), Some(U)), 'U', ' '),
+            (QueryBulge(G), (Some(G), None), 'Q', ' '),
+            (TargetBulge(U), (None, Some(U)), 'T', ' '),
+        ] {
+            assert_eq!((column.query(), column.target()), bases, "{column:?}");
+            assert_eq!(column.code(), code, "{column:?}");
+            assert_eq!(column.connector(), connector, "{column:?}");
         }
-    }
-
-    #[test]
-    fn class_codes_and_connectors_are_literal() {
-        let classes = [
-            PairClass::Canonical,
-            PairClass::Wobble,
-            PairClass::Mismatch,
-            PairClass::TargetBulge,
-            PairClass::QueryBulge,
-        ];
-        assert_eq!(classes.map(PairClass::symbol), ['P', 'W', 'U', 'T', 'Q']);
-        assert_eq!(
-            classes.map(PairClass::alignment_symbol),
-            ['|', ':', ' ', ' ', ' ']
-        );
     }
 }

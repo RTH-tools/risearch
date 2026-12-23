@@ -283,7 +283,6 @@ mod tests {
         agreement_config, collision_config, config, records, search, QUERIES, TARGETS,
     };
     use super::*;
-    use crate::alignment::fingerprint_symbols;
     use crate::types::{Base, DsmId};
     use rstest::rstest;
 
@@ -457,7 +456,8 @@ mod tests {
             .filter(|hit| hit.query_range == (0..12))
             .collect();
         assert_eq!(tied.len(), 1, "dedup must keep one hit per box");
-        let kept: String = fingerprint_symbols(tied[0].alignment.as_ref().unwrap()).collect();
+        let kept = tied[0].alignment.as_ref().unwrap();
+        let kept: String = kept.iter().map(|column| column.code()).collect();
         assert_eq!(kept, "PPUWUPUTWUPWW");
     }
 

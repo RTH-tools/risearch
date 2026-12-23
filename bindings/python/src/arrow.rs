@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use arrow_array::builder::{Float64Builder, LargeStringBuilder, StringBuilder, UInt64Builder};
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use risearch::alignment::fingerprint_symbols;
 use risearch::{HitSink, Result, SearchHit, Sequence, TargetIndex};
 
 #[derive(Default)]
@@ -82,7 +81,7 @@ impl HitSink for ArrowSink<'_> {
             .map(|h| {
                 h.alignment
                     .as_ref()
-                    .map(|a| fingerprint_symbols(a).collect())
+                    .map(|a| a.iter().map(|column| column.code()).collect())
             })
             .collect();
         let query_name = &self.queries[query_idx].0;
