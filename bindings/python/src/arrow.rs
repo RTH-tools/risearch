@@ -95,11 +95,10 @@ impl HitSink for ArrowSink<'_> {
             c.target_idx.append_value(u64::from(h.target_idx));
             c.target_name.append_value(self.targets.get_id(target_idx));
             // The index format is 64-bit only, so usize never exceeds u64.
-            // Columns are 0-based inclusive; hit ranges are half-open.
             c.q_start.append_value(h.query_range.start as u64);
-            c.q_end.append_value(h.query_range.end as u64 - 1);
+            c.q_end.append_value(h.query_range.end as u64);
             c.t_start.append_value(h.target_range.start as u64);
-            c.t_end.append_value(h.target_range.end as u64 - 1);
+            c.t_end.append_value(h.target_range.end as u64);
             c.strand
                 .append_value(char::from(h.strand).encode_utf8(&mut strand_buf));
             c.energy.append_value(h.energy.to_kcal());

@@ -57,13 +57,14 @@ shape: (3, 6)
 │ ---                        ┆ ---                             ┆ ---     ┆ ---   ┆ ---    ┆ ---      │
 │ str                        ┆ str                             ┆ u64     ┆ u64   ┆ str    ┆ f64      │
 ╞════════════════════════════╪═════════════════════════════════╪═════════╪═══════╪════════╪══════════╡
-│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000527563 ┆ 481     ┆ 505   ┆ +      ┆ -25.3257 │
-│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000285735 ┆ 305     ┆ 322   ┆ +      ┆ -23.0914 │
-│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000285735 ┆ 1373    ┆ 1398  ┆ -      ┆ -21.7137 │
+│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000527563 ┆ 481     ┆ 506   ┆ +      ┆ -25.3257 │
+│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000285735 ┆ 305     ┆ 323   ┆ +      ┆ -23.0914 │
+│ hsa-miR-24-3p MIMAT0000080 ┆ ENSG00000155366|ENST00000285735 ┆ 1373    ┆ 1399  ┆ -      ┆ -21.7137 │
 └────────────────────────────┴─────────────────────────────────┴─────────┴───────┴────────┴──────────┘
 ```
 
-Coordinates are 0-based and inclusive, unlike the 1-based CLI output.
+Coordinates are 0-based with an exclusive end, so `target[t_start:t_end]` is the paired site.
+The CLI prints the same positions 1-based and inclusive.
 The row order can change from run to run, so sort when you need a stable order.
 
 The [API documentation](https://rth-tools.github.io/risearch/api/) covers every function and option. A short [guide](https://rth-tools.github.io/risearch/) covers the result columns, the energy models and logging.

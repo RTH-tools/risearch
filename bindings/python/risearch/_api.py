@@ -145,8 +145,9 @@ def search(
     - ``query_idx``, ``target_idx`` (UInt64): position of the query in the input
       and of the target in the index.
     - ``query_name``, ``target_name`` (String): FASTA identifiers.
-    - ``q_start``, ``q_end``, ``t_start``, ``t_end`` (UInt64): 0-based, inclusive
-      coordinates; target coordinates refer to the target as written.
+    - ``q_start``, ``q_end``, ``t_start``, ``t_end`` (UInt64): 0-based coordinates
+      with an exclusive end, so ``target[t_start:t_end]`` is the paired site;
+      target coordinates refer to the target as written.
     - ``strand`` (String): ``+`` or ``-``.
     - ``energy`` (Float64): free energy in kcal/mol.
     - ``alignment`` (String, nullable): pairing string, one character per

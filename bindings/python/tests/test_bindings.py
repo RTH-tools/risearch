@@ -116,8 +116,26 @@ def test_all_energies_below_threshold(store):
 def test_search_value_invariants(store):
     df = risearch.search(QUERY_FA, store, seed_length=8, energy_threshold=-10.0)
     assert df["strand"].is_in(["+", "-"]).all()
-    assert (df["q_start"] <= df["q_end"]).all()
-    assert (df["t_start"] <= df["t_end"]).all()
+    assert (df["q_start"] < df["q_end"]).all()
+    assert (df["t_start"] < df["t_end"]).all()
+
+
+def test_coordinates_slice_the_paired_site(tmp_path):
+    """The end is exclusive, so a plain slice returns the whole site."""
+    query_seq, target_seq = "CAAAAC", "CCUUUUCC"
+    query, target, index = (tmp_path / name for name in ("q.fa", "t.fa", "t.idx"))
+    query.write_text(f">q\n{query_seq}\n")
+    target.write_text(f">t\n{target_seq}\n")
+    risearch.index(target, index)
+    (hit,) = risearch.search(
+        query,
+        risearch.TargetIndex.open(index),
+        seed_length=4,
+        max_extension=0,
+        energy_threshold=100.0,
+    ).to_dicts()
+    assert query_seq[hit["q_start"] : hit["q_end"]] == "AAAA"
+    assert target_seq[hit["t_start"] : hit["t_end"]] == "UUUU"
 
 
 # ---------------------------------------------------------------------------
@@ -145,16 +163,16 @@ def test_seed_length_and_wobble_select_the_specified_spans(tmp_path):
     risearch.index(target, index)
     store = risearch.TargetIndex.open(index)
     all_spans = [
-        (0, 1, 0, 1, "+"),
-        (0, 1, 1, 2, "+"),
         (0, 2, 0, 2, "+"),
-        (1, 2, 0, 1, "+"),
-        (1, 2, 1, 2, "+"),
+        (0, 2, 1, 3, "+"),
+        (0, 3, 0, 3, "+"),
+        (1, 3, 0, 2, "+"),
+        (1, 3, 1, 3, "+"),
     ]
     for length, wobble, expected in [
         (2, False, []),
         (2, True, all_spans),
-        (3, True, [(0, 2, 0, 2, "+")]),
+        (3, True, [(0, 3, 0, 3, "+")]),
     ]:
         actual = risearch.search(
             query,
@@ -412,10 +430,11 @@ def test_python_search_matches_cli_minimal_fixture(tmp_path):
             (
                 fields[0],
                 fields[3],
+                # A 1-based inclusive end is the 0-based exclusive end.
                 int(fields[1]) - 1,
-                int(fields[2]) - 1,
+                int(fields[2]),
                 int(fields[4]) - 1,
-                int(fields[5]) - 1,
+                int(fields[5]),
                 fields[6],
                 round(float(fields[7]), 2),
             )
