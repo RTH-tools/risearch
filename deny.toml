@@ -5,6 +5,9 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 [advisories]
 yanked = "deny"
 unmaintained = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono only via arrow-array, which requires it; the bindings have no date or time columns" },
+]
 
 [licenses]
 include-dev = true
