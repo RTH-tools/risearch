@@ -294,7 +294,7 @@ pub struct ExtendConfig {
     /// Record the pairing alignment during DP traceback, populating
     /// [`SearchHit::alignment`](crate::SearchHit). Off skips that work entirely.
     ///
-    /// Dedup's tie-break compares fingerprints, so with this off a different
+    /// Dedup's tie-break compares alignments, so with this off a different
     /// member of an energy-tied bounding box may survive. Tied hits share a box
     /// and an energy, so every other field is identical either way.
     pub build_alignment: bool,

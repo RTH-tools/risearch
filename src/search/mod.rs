@@ -11,7 +11,6 @@ mod metamorphic_tests;
 #[cfg(test)]
 mod test_support;
 
-use std::cmp::Ordering;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Mutex;
@@ -20,7 +19,7 @@ use log::{debug, info};
 use rayon::prelude::*;
 
 use self::extension::ExtensionEngine;
-use crate::alignment::{fingerprint_symbols, AlignColumn};
+use crate::alignment::AlignColumn;
 use crate::config::{SearchConfig, MAX_EXTENSION};
 use crate::dp::MAX_EXT;
 use crate::dsm::ScoringModel;
@@ -61,24 +60,6 @@ pub struct SearchHit {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<SearchHit>() == 64);
-
-impl SearchHit {
-    /// Compare two candidates for the same bounding box.
-    ///
-    /// `Less` means `self` is retained, `Greater` means `other` is retained, and
-    /// `Equal` means they are indistinguishable under the deduplication policy.
-    /// Energy orders first; an exact tie is broken by the alignment fingerprint.
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.energy.cmp(&other.energy).then_with(|| {
-            match (self.alignment.as_deref(), other.alignment.as_deref()) {
-                (Some(a), Some(b)) => fingerprint_symbols(a).cmp(fingerprint_symbols(b)),
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Less,
-                (Some(_), None) => Ordering::Greater,
-            }
-        })
-    }
-}
 
 /// Destination for hits produced by [`run_search`].
 ///
@@ -284,7 +265,8 @@ impl<'a> SearchWorker<'a> {
                         return;
                     }
                     let hit = make_hit();
-                    if hit.cmp(existing).is_lt() {
+                    // The alignment settles exact ties, so seed order never does.
+                    if (hit.energy, &hit.alignment) < (existing.energy, &existing.alignment) {
                         *existing = hit;
                     }
                 }
@@ -301,6 +283,7 @@ mod tests {
         agreement_config, collision_config, config, records, search, QUERIES, TARGETS,
     };
     use super::*;
+    use crate::alignment::fingerprint_symbols;
     use crate::types::{Base, DsmId};
     use rstest::rstest;
 
@@ -453,6 +436,29 @@ mod tests {
 
         assert_eq!(kept.len(), dedup.len(), "duplicate box survived dedup");
         assert_eq!(kept, min_energy, "each box must keep its minimum energy");
+    }
+
+    /// Two seeds reach this box with exactly the same energy. The first one found
+    /// takes the route `PPUTWUPUWUPWW`, so keeping it would fail here.
+    #[test]
+    fn an_exact_tie_keeps_the_least_alignment() {
+        let config = config(|c| {
+            c.seed.seed_length = Some(4);
+            c.seed.seed_wobble = true;
+            c.seed.max_mismatches = 2;
+            c.filter.delta_g = Energy::from_kcal(0.0);
+        });
+        let target = "GGGGGGGGGGGGCCCCCCCCCCCCGGGGGGCCCCCC";
+        let hits = search_pair("GGAUGCAUGCUU", target, &config).unwrap();
+
+        let tied: Vec<_> = hits
+            .iter()
+            .filter(|hit| (hit.strand, hit.target_range.clone()) == (Strand::Forward, 1..14))
+            .filter(|hit| hit.query_range == (0..12))
+            .collect();
+        assert_eq!(tied.len(), 1, "dedup must keep one hit per box");
+        let kept: String = fingerprint_symbols(tied[0].alignment.as_ref().unwrap()).collect();
+        assert_eq!(kept, "PPUWUPUTWUPWW");
     }
 
     /// The deduped set must be stable across runs. `dedup_hits` drains a HashMap,

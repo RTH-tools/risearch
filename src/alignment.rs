@@ -45,7 +45,9 @@ impl PairClass {
 }
 
 /// One resolved alignment column in physical duplex order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The order is arbitrary but fixed; deduplication settles exact ties with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AlignColumn {
     /// Both strands consumed a base.
     Pair(Base, Base),
@@ -91,10 +93,7 @@ impl AlignColumn {
     }
 }
 
-/// The canonical fingerprint spelling and traversal order for an alignment.
-///
-/// Formatting and deduplication both consume this iterator,
-/// so the visible fingerprint and its lexicographic order cannot drift apart.
+/// The pairing string of an alignment, one class code per column.
 #[inline]
 pub fn fingerprint_symbols(columns: &[AlignColumn]) -> impl Iterator<Item = char> + '_ {
     columns.iter().map(|column| column.class().symbol())
