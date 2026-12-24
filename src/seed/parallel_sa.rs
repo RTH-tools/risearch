@@ -222,34 +222,22 @@ impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
         mut match_streak: usize,
         mut mm_count: usize,
     ) {
-        loop {
-            if depth >= self.max_len {
-                return;
-            }
-
-            let d1 = depth + 1;
-            let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
-
-            // SAFETY: traversal intervals only contain valid SA indices.
-            let q = unsafe { self.query.base_unchecked(query_sa_idx, depth) };
-            let t = unsafe { self.target.base_unchecked(target_sa_idx, depth) };
-            let (Some(query_base), Some(target_base)) = (q, t) else {
-                return;
-            };
-            if query_base == Base::N || target_base == Base::N {
+        let query_bases = self.query.suffix_bases(query_sa_idx, depth);
+        let target_bases = self.target.suffix_bases(target_sa_idx, depth);
+        for (query_base, target_base) in query_bases.zip(target_bases) {
+            if depth >= self.max_len || query_base == Base::N || target_base == Base::N {
                 return;
             }
 
             if query_base.pair_type(target_base).is_match(WOBBLE) {
-                depth = d1;
                 match_streak += 1;
-            } else if can_mm {
-                depth = d1;
+            } else if self.can_mismatch_next(depth, match_streak, mm_count) {
                 mm_count += 1;
                 match_streak = 0;
             } else {
                 return;
             }
+            depth += 1;
 
             if self.should_emit(depth, match_streak, mm_count) {
                 (self.on_match)(SeedMatch {

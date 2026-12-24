@@ -211,38 +211,50 @@ impl<'a> IndexedSequenceView<'a> {
     /// Exclusive end of each symbol's group in suffix-array order.
     /// Suffixes share their first `depth` symbols. Rank zero includes suffixes
     /// that end here. For example, `[0, 1, 1, 3]` in `5..9` gives `[6, 8, 8, 9]`.
-    #[inline]
+    #[inline(always)]
     fn partition<const N: usize>(self, range: &Range<usize>, depth: usize) -> [usize; N] {
-        const { assert!(N > 0 && N <= 256) }
+        const { assert!(N > 0 && N <= 8 && LINEAR_PARTITION_CUTOFF < 256) }
         let suffixes = self.suffix_positions(range.clone());
         let symbols = self.sequence.get(depth..).unwrap_or_default();
         let symbol = |pos: u64| usize::from(symbols.get(pos as usize).copied().unwrap_or(SENTINEL));
 
-        let mut ends = [range.end; N];
-        let Some(&last) = suffixes.last() else {
-            return ends;
-        };
-        let largest = symbol(last);
-        assert!(largest < N, "symbol outside partition alphabet");
-
-        // The largest rank and every higher rank already end at range.end.
-        let boundaries = &mut ends[..largest];
         if suffixes.len() <= LINEAR_PARTITION_CUTOFF {
-            // Walk the sorted suffixes once, consuming one group at a time.
-            let mut cursor = 0;
-            for (rank, end) in boundaries.iter_mut().enumerate() {
-                while cursor < suffixes.len() && symbol(suffixes[cursor]) == rank {
-                    cursor += 1;
-                }
-                *end = range.start + cursor;
-            }
-        } else {
+            // Each byte of `counts` counts one symbol.
+            let counts: u64 = suffixes.iter().map(|&pos| 1 << (8 * symbol(pos))).sum();
+            let mut end = range.start;
+            return std::array::from_fn(|rank| {
+                end += usize::from(counts.to_le_bytes()[rank]);
+                end
+            });
+        }
+
+        let mut ends = [range.end; N];
+        let largest = suffixes.last().map_or(0, |&last| symbol(last));
+        assert!(largest < N, "symbol outside partition alphabet");
+        // The largest rank and every higher rank already end at range.end.
+        for (rank, end) in ends[..largest].iter_mut().enumerate() {
             // Binary-search for the first symbol greater than each rank.
-            for (rank, end) in boundaries.iter_mut().enumerate() {
-                *end = range.start + suffixes.partition_point(|&pos| symbol(pos) <= rank);
-            }
+            *end = range.start + suffixes.partition_point(|&pos| symbol(pos) <= rank);
         }
         ends
+    }
+
+    /// Bases of one suffix from `depth` on, up to the next separator.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sa_idx` is out of bounds.
+    #[inline(always)]
+    pub(crate) fn suffix_bases(
+        self,
+        sa_idx: usize,
+        depth: usize,
+    ) -> impl Iterator<Item = Base> + 'a {
+        let start = (self.suffix_array[sa_idx] as usize).saturating_add(depth);
+        let symbols = self.sequence.get(start..).unwrap_or_default();
+        symbols
+            .iter()
+            .map_while(|&symbol| (symbol != SENTINEL).then(|| Base::from_u8(symbol)))
     }
 
     /// Read a base at this depth. A separator or the end of the sequence
@@ -318,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn partition_matches_a_linear_scan_above_the_cutoff() {
+    fn partition_matches_a_linear_scan_on_both_sides_of_the_cutoff() {
         let sequence: Vec<_> = (1u8..=3)
             .cycle()
             .take(LINEAR_PARTITION_CUTOFF + 1)
@@ -327,21 +339,23 @@ mod tests {
         let index = IndexedSequence::build(sequence, None).unwrap();
         let view = index.view();
         let ends = view.partition::<4>(&(0..view.len()), 0);
-        let range = ends[1]..ends[2];
-        assert!(range.len() > LINEAR_PARTITION_CUTOFF);
+        assert!(ends[2] - ends[1] > LINEAR_PARTITION_CUTOFF);
 
-        let mut expected = [range.start; 4];
-        for &pos in view.suffix_positions(range.clone()) {
-            let symbol = view
-                .sequence()
-                .get(pos as usize + 1)
-                .copied()
-                .unwrap_or(SENTINEL);
-            for end in &mut expected[usize::from(symbol)..] {
-                *end += 1;
+        for len in [1, LINEAR_PARTITION_CUTOFF, LINEAR_PARTITION_CUTOFF + 1] {
+            let range = ends[1]..ends[1] + len;
+            let mut expected = [range.start; 4];
+            for &pos in view.suffix_positions(range.clone()) {
+                let symbol = view
+                    .sequence()
+                    .get(pos as usize + 1)
+                    .copied()
+                    .unwrap_or(SENTINEL);
+                for end in &mut expected[usize::from(symbol)..] {
+                    *end += 1;
+                }
             }
+            assert_eq!(view.partition::<4>(&range, 1), expected, "{len} suffixes");
         }
-        assert_eq!(view.partition::<4>(&range, 1), expected);
     }
 
     #[test]
