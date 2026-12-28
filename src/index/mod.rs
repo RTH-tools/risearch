@@ -12,7 +12,7 @@ use sequence::SENTINEL;
 pub(crate) use sequence::{IndexedSequence, IndexedSequenceView};
 
 use std::fs::Permissions;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -135,6 +135,12 @@ impl TargetIndex {
             }
             Ok(meta) if meta.file_type().is_char_device() => {
                 dev = std::fs::File::create(output).map_err(at_output)?;
+                if dev.is_terminal() {
+                    return Err(Error::Output(format!(
+                        "Index output is a terminal: {}",
+                        output.display()
+                    )));
+                }
                 &mut dev
             }
             _ => {
