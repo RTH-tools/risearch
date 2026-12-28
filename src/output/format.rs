@@ -118,8 +118,8 @@ fn write_extended_fields(
         });
 
         // Legacy -p3 reports the 5' flank first, then the 3'.
-        row.field_with(|buf| buf.extend(flank_5.map(Base::to_byte)));
-        row.field_with(|buf| buf.extend(flank_3.map(Base::to_byte)));
+        row.field_with(|buf| buf.extend(flank_5.map(Base::to_ascii)));
+        row.field_with(|buf| buf.extend(flank_3.map(Base::to_ascii)));
     }
 }
 
@@ -128,7 +128,7 @@ fn write_alignment_prelude(out: &mut Vec<u8>, hit: &SearchHit) {
         return;
     };
     for column in align {
-        out.push(column.query().map_or(b'-', Base::to_byte));
+        out.push(column.query().map_or(b'-', Base::to_ascii));
     }
     out.push(b'\n');
 
@@ -162,7 +162,7 @@ fn push_pairing_string(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {
 /// The target row, shared by the detailed block and the binding-site column.
 fn push_target_row(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {
     for column in alignment {
-        buf.push(column.target().map_or(b'-', Base::to_byte));
+        buf.push(column.target().map_or(b'-', Base::to_ascii));
     }
 }
 

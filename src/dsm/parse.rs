@@ -93,16 +93,12 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
 }
 
 fn symbol(field: &str, row: usize) -> Result<usize> {
-    if field == "-" {
-        return Ok(GAP as usize);
-    }
-    let mut chars = field.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) => Base::try_from(c)
-            .map(Base::as_usize)
-            .map_err(|e| Error::Dsm(format!("line {row}: {e}"))),
-        _ => Err(Error::Dsm(format!("line {row}: invalid base '{field}'"))),
-    }
+    let code = match *field.as_bytes() {
+        [b'-'] => Some(GAP as usize),
+        [letter] => Base::from_ascii(letter).map(Base::as_usize),
+        _ => None,
+    };
+    code.ok_or_else(|| Error::Dsm(format!("line {row}: invalid base '{field}'")))
 }
 
 /// Helix initiation: both dinucleotides are `X-` or both are `-X`.

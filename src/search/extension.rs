@@ -121,11 +121,11 @@ mod tests {
     /// Scores each step along the duplex 100, a left end 11 and a right end 17,
     /// and rules out everything else.
     fn model() -> ScoringModel {
-        let rank = |letter| Base::try_from(letter).map_or(0, Base::as_usize);
+        let rank = |letter| Base::from_ascii(letter).map_or(0, Base::as_usize);
         let columns: Vec<_> = QUERY
-            .chars()
+            .bytes()
             .map(rank)
-            .zip(TARGET.chars().map(rank))
+            .zip(TARGET.bytes().map(rank))
             .collect();
 
         let mut table = [[[[-100_000; 6]; 6]; 6]; 6];
@@ -174,7 +174,7 @@ mod tests {
 
         let alignment = engine.materialize_alignment(&query, target, &seed);
         let row = |base: fn(AlignColumn) -> Option<Base>| -> String {
-            let letter = |base: Base| char::from(base.to_byte().to_ascii_uppercase());
+            let letter = |base: Base| char::from(base.to_ascii().to_ascii_uppercase());
             alignment
                 .iter()
                 .map(|&column| base(column).map_or('-', letter))

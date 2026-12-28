@@ -16,17 +16,6 @@ pub enum Base {
     U = 5,
 }
 
-impl TryFrom<char> for Base {
-    type Error = String;
-
-    fn try_from(c: char) -> Result<Self, Self::Error> {
-        u8::try_from(c)
-            .ok()
-            .and_then(Self::from_ascii)
-            .ok_or_else(|| format!("invalid base '{c}'"))
-    }
-}
-
 impl Base {
     /// Decode one ASCII nucleotide, folding case and treating T as U.
     #[inline]
@@ -72,7 +61,7 @@ impl Base {
 
     /// Convert `Base` to lowercase ASCII byte (`a`, `c`, `g`, `n`, `u`).
     #[inline]
-    pub const fn to_byte(self) -> u8 {
+    pub const fn to_ascii(self) -> u8 {
         match self {
             Base::A => b'a',
             Base::C => b'c',
@@ -318,24 +307,24 @@ mod tests {
 
     #[test]
     fn lower_bytes_are_the_output_alphabet() {
-        assert_eq!(BASES.map(Base::to_byte), *b"acgnu");
+        assert_eq!(BASES.map(Base::to_ascii), *b"acgnu");
     }
 
     #[test]
-    fn chars_parse_case_insensitively_with_t_as_u() {
-        for (c, base) in [
-            ('A', Base::A),
-            ('C', Base::C),
-            ('G', Base::G),
-            ('U', Base::U),
-            ('T', Base::U),
-            ('N', Base::N),
+    fn letters_parse_case_insensitively_with_t_as_u() {
+        for (letter, base) in [
+            (b'A', Base::A),
+            (b'C', Base::C),
+            (b'G', Base::G),
+            (b'U', Base::U),
+            (b'T', Base::U),
+            (b'N', Base::N),
         ] {
-            assert_eq!(Base::try_from(c), Ok(base));
-            assert_eq!(Base::try_from(c.to_ascii_lowercase()), Ok(base));
+            assert_eq!(Base::from_ascii(letter), Some(base));
+            assert_eq!(Base::from_ascii(letter.to_ascii_lowercase()), Some(base));
         }
-        assert_eq!(Base::try_from('-'), Err("invalid base '-'".to_string()));
-        assert_eq!(Base::try_from('x'), Err("invalid base 'x'".to_string()));
+        assert_eq!(Base::from_ascii(b'-'), None);
+        assert_eq!(Base::from_ascii(b'x'), None);
     }
 
     #[test]

@@ -491,7 +491,7 @@ mod tests {
             .rev()
             .map(|b| {
                 let base = Base::from_ascii(b).unwrap();
-                char::from(base.complement().to_byte().to_ascii_uppercase())
+                char::from(base.complement().to_ascii().to_ascii_uppercase())
             })
             .collect()
     }
