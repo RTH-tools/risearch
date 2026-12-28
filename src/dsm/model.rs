@@ -95,7 +95,7 @@ impl ScoringModel {
     /// Query and target are both in duplex-column order: query 5'→3' and the
     /// physical target 3'→5', so paired positions advance together.
     pub(crate) fn ungapped_duplex_score(&self, query: &[Base], target: &[Base]) -> Energy {
-        assert_eq!(query.len(), target.len());
+        assert_eq!(query.len(), target.len(), "index is damaged; rebuild it");
         query
             .windows(2)
             .zip(target.windows(2))

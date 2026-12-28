@@ -105,7 +105,7 @@ impl TargetIndex {
         validate_header(&mmap, path)?;
         rkyv::access::<ArchivedOwnedIndex, BoxedError>(&mmap[HEADER_LEN..]).map_err(|err| {
             Error::Index(format!(
-                "Invalid target index archive: {}: {err}",
+                "Invalid target index archive: {}: {err}; rebuild the index",
                 path.display()
             ))
         })?;
@@ -391,7 +391,7 @@ fn header(version: u32) -> [u8; HEADER_LEN] {
 
 /// Check magic bytes and format version before parsing the archive.
 fn validate_header(bytes: &[u8], path: &Path) -> Result<()> {
-    let rebuild = || format!("{}; rebuild it with `risearch index`", path.display());
+    let rebuild = || format!("{}; rebuild the index", path.display());
 
     if bytes.len() < HEADER_LEN {
         return Err(Error::Index(format!(
@@ -700,7 +700,7 @@ mod tests {
     fn header_rejects_older_versions(raw_index: RawTargetIndex, #[case] version: u32) {
         let message = open_err(&forged_bytes(version, &raw_index));
         assert!(message.contains(&format!("Unsupported target index version {version}")));
-        assert!(message.contains("rebuild it with `risearch index"));
+        assert!(message.contains("rebuild the index"));
     }
 
     #[rstest]
