@@ -189,7 +189,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           OMP_NUM_THREADS: "2"
-        run: cargo nextest run --locked -p risearch --features openmp -E 'test(/^index::store::/)'
+        run: cargo nextest run --locked -p risearch --features openmp -E 'test(/^index::/)'
 
   test-python:
     name: Python suite
