@@ -535,10 +535,9 @@ mod tests {
             prop_assert_eq!(built.offsets(), mapped.offsets());
             prop_assert_eq!(built_view.sequence(), mapped_view.sequence());
             let all = 0..built_view.len();
-            prop_assert_eq!(
-                built_view.suffix_positions(all.clone()),
-                mapped_view.suffix_positions(all)
-            );
+            prop_assert!(built_view
+                .suffix_positions(all.clone())
+                .eq(mapped_view.suffix_positions(all)));
 
             let half: usize = records.iter().map(|(_, seq)| seq.len() + 1).sum();
             let mut expected_offsets = vec![0];
@@ -830,9 +829,8 @@ mod tests {
         let index = open_bytes(&forged_bytes(FORMAT_VERSION, &raw_index))
             .expect("open tolerates a stale position");
         let data = index.view();
-        assert_eq!(data.suffix_positions(0..1), &[past_end]);
-        // SAFETY: index 0 is inside the suffix array.
-        assert_eq!(unsafe { data.base_unchecked(0, 0) }, None);
+        assert_eq!(data.suffix_positions(0..1).next(), Some(past_end as usize));
+        assert_eq!(data.suffix_bases(0, 1).next(), None);
     }
 }
 

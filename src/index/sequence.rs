@@ -42,11 +42,10 @@ pub(crate) struct IndexedSequence {
 }
 
 impl IndexedSequence {
-    /// Index a sequence of bases.
-    ///
-    /// `threads` is interpreted as in [`Self::build`].
-    pub(crate) fn from_bases(bases: &[Base], threads: Option<NonZeroUsize>) -> Result<Self, Error> {
-        Self::build(bases.iter().map(|base| base.as_u8()).collect(), threads)
+    /// Index a short sequence of bases, on one thread.
+    pub(crate) fn from_bases(bases: &[Base]) -> Result<Self, Error> {
+        let ranks = bases.iter().map(|base| base.as_u8()).collect();
+        Self::build(ranks, Some(NonZeroUsize::MIN))
     }
 
     /// Index a sequence of symbol ranks.
@@ -157,20 +156,30 @@ impl<'a> IndexedSequenceView<'a> {
         self.suffix_array.len()
     }
 
-    /// Return whether the view contains no retained suffixes.
-    #[inline]
-    pub(crate) fn is_empty(self) -> bool {
-        self.suffix_array.is_empty()
-    }
-
     /// Return a range of positions in lexicographic suffix order.
     ///
     /// # Panics
     ///
     /// Panics if `interval` is not a valid range within `0..self.len()`.
     #[inline]
-    pub(crate) fn suffix_positions(self, interval: Range<usize>) -> &'a [u64] {
-        &self.suffix_array[interval]
+    pub(crate) fn suffix_positions(
+        self,
+        interval: Range<usize>,
+    ) -> impl Iterator<Item = usize> + 'a {
+        self.suffix_array[interval].iter().map(|&pos| pos as usize)
+    }
+
+    /// The base at `pos`, or `None` on a separator or past the end.
+    #[inline(always)]
+    pub(crate) fn base_at(self, pos: usize) -> Option<Base> {
+        let &symbol = self.sequence.get(pos)?;
+        (symbol != SENTINEL).then(|| Base::from_u8(symbol))
+    }
+
+    /// The base right before `pos`, or `None` after a separator or at the start.
+    #[inline(always)]
+    pub(crate) fn base_before(self, pos: usize) -> Option<Base> {
+        self.base_at(pos.checked_sub(1)?)
     }
 
     /// Up to `max_len` bases starting at `pos`, cut at the next separator.
@@ -179,7 +188,7 @@ impl<'a> IndexedSequenceView<'a> {
         let ranks = self.sequence.get(pos..).unwrap_or_default();
         let ranks = &ranks[..max_len.min(ranks.len())];
         let separator = ranks.iter().position(|&rank| rank == SENTINEL);
-        as_bases(&ranks[..separator.unwrap_or(ranks.len())])
+        Self::as_bases(&ranks[..separator.unwrap_or(ranks.len())])
     }
 
     /// Up to `max_len` bases ending right before `pos`, cut at the previous separator.
@@ -188,55 +197,58 @@ impl<'a> IndexedSequenceView<'a> {
         let ranks = self.sequence.get(..pos).unwrap_or_default();
         let ranks = &ranks[ranks.len().saturating_sub(max_len)..];
         let separator = ranks.iter().rposition(|&rank| rank == SENTINEL);
-        as_bases(&ranks[separator.map_or(0, |i| i + 1)..])
+        Self::as_bases(&ranks[separator.map_or(0, |i| i + 1)..])
+    }
+
+    /// View stored ranks without separators as bases.
+    #[inline]
+    fn as_bases(ranks: &'a [u8]) -> &'a [Base] {
+        // SAFETY: both callers cut `ranks` at separators. Every other stored byte is
+        // a `Base` rank: `build` receives only ranks and `ArchivedOwnedIndex::verify`
+        // bounds a mapped file's bytes. `Base` has the layout of a u8.
+        unsafe { std::slice::from_raw_parts(ranks.as_ptr().cast::<Base>(), ranks.len()) }
     }
 
     /// Group the suffixes in `range` by their base at `depth`.
     ///
-    /// The returned lookup gives the range of each base, including `Base::N`.
-    #[inline]
-    pub(crate) fn partition_by_base(
+    /// They must share their first `depth` symbols. The returned lookup gives the
+    /// range of each base, including `Base::N`.
+    #[inline(always)]
+    pub(crate) fn partition(
         self,
         range: &Range<usize>,
         depth: usize,
     ) -> impl Fn(Base) -> Range<usize> {
-        let ends = self.partition::<SYMBOL_COUNT>(range, depth);
+        const { assert!(SYMBOL_COUNT <= 8 && LINEAR_PARTITION_CUTOFF < 256) }
+        let suffixes = &self.suffix_array[range.clone()];
+        let symbols = self.sequence.get(depth..).unwrap_or_default();
+        let symbol = |pos: u64| usize::from(symbols.get(pos as usize).copied().unwrap_or(SENTINEL));
+
+        // Exclusive end of each symbol's group, by rank.
+        let ends: [usize; SYMBOL_COUNT] = if suffixes.len() <= LINEAR_PARTITION_CUTOFF {
+            // Each byte of `counts` counts one symbol.
+            let counts: u64 = suffixes.iter().map(|&pos| 1 << (8 * symbol(pos))).sum();
+            let mut end = range.start;
+            std::array::from_fn(|rank| {
+                end += usize::from(counts.to_le_bytes()[rank]);
+                end
+            })
+        } else {
+            let mut ends = [range.end; SYMBOL_COUNT];
+            let largest = suffixes.last().map_or(0, |&last| symbol(last));
+            // The largest rank and every higher rank already end at range.end.
+            for (rank, end) in ends[..largest].iter_mut().enumerate() {
+                // Binary-search for the first symbol greater than each rank.
+                *end = range.start + suffixes.partition_point(|&pos| symbol(pos) <= rank);
+            }
+            ends
+        };
+
         move |base| {
             // Rank zero is SENTINEL, so every base has a preceding boundary.
             let rank = base.as_usize();
             ends[rank - 1]..ends[rank]
         }
-    }
-
-    /// Exclusive end of each symbol's group in suffix-array order.
-    /// Suffixes share their first `depth` symbols. Rank zero includes suffixes
-    /// that end here. For example, `[0, 1, 1, 3]` in `5..9` gives `[6, 8, 8, 9]`.
-    #[inline(always)]
-    fn partition<const N: usize>(self, range: &Range<usize>, depth: usize) -> [usize; N] {
-        const { assert!(N > 0 && N <= 8 && LINEAR_PARTITION_CUTOFF < 256) }
-        let suffixes = self.suffix_positions(range.clone());
-        let symbols = self.sequence.get(depth..).unwrap_or_default();
-        let symbol = |pos: u64| usize::from(symbols.get(pos as usize).copied().unwrap_or(SENTINEL));
-
-        if suffixes.len() <= LINEAR_PARTITION_CUTOFF {
-            // Each byte of `counts` counts one symbol.
-            let counts: u64 = suffixes.iter().map(|&pos| 1 << (8 * symbol(pos))).sum();
-            let mut end = range.start;
-            return std::array::from_fn(|rank| {
-                end += usize::from(counts.to_le_bytes()[rank]);
-                end
-            });
-        }
-
-        let mut ends = [range.end; N];
-        let largest = suffixes.last().map_or(0, |&last| symbol(last));
-        assert!(largest < N, "symbol outside partition alphabet");
-        // The largest rank and every higher rank already end at range.end.
-        for (rank, end) in ends[..largest].iter_mut().enumerate() {
-            // Binary-search for the first symbol greater than each rank.
-            *end = range.start + suffixes.partition_point(|&pos| symbol(pos) <= rank);
-        }
-        ends
     }
 
     /// Bases of one suffix from `depth` on, up to the next separator.
@@ -256,33 +268,6 @@ impl<'a> IndexedSequenceView<'a> {
             .iter()
             .map_while(|&symbol| (symbol != SENTINEL).then(|| Base::from_u8(symbol)))
     }
-
-    /// Read a base at this depth. A separator or the end of the sequence
-    /// yields `None`. An ambiguous nucleotide is still `Some(Base::N)`.
-    ///
-    /// # Safety
-    ///
-    /// `sa_idx` must be in bounds.
-    #[inline(always)]
-    pub(crate) unsafe fn base_unchecked(self, sa_idx: usize, depth: usize) -> Option<Base> {
-        // SAFETY: the caller guarantees that the suffix index is in bounds.
-        let suffix_pos = unsafe { *self.suffix_array.get_unchecked(sa_idx) as usize };
-        let symbol = self
-            .sequence
-            .get(suffix_pos.saturating_add(depth))
-            .copied()
-            .unwrap_or(SENTINEL);
-        (symbol != SENTINEL).then(|| Base::from_u8(symbol))
-    }
-}
-
-/// View stored ranks without separators as bases.
-#[inline]
-fn as_bases(ranks: &[u8]) -> &[Base] {
-    // SAFETY: both callers cut `ranks` at separators. Every other stored byte is
-    // a `Base` rank: `build` receives only ranks and `ArchivedOwnedIndex::verify`
-    // bounds a mapped file's bytes. `Base` has the layout of a u8.
-    unsafe { std::slice::from_raw_parts(ranks.as_ptr().cast::<Base>(), ranks.len()) }
 }
 
 fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<Vec<u64>, Error> {
@@ -297,7 +282,7 @@ fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<V
             .in_owned_buffer()
             .multi_threaded(thread_count)
             .run()
-            .map_err(|e| Error::Index(format!("{e:?}")))?
+            .map_err(|e| Error::Index(format!("building suffix array: {e:?}")))?
     };
 
     #[cfg(not(feature = "openmp"))]
@@ -307,7 +292,7 @@ fn build_suffix_array(symbols: &[u8], threads: Option<NonZeroUsize>) -> Result<V
             .in_owned_buffer()
             .single_threaded()
             .run()
-            .map_err(|e| Error::Index(format!("{e:?}")))?
+            .map_err(|e| Error::Index(format!("building suffix array: {e:?}")))?
     };
 
     let mut sa: ManuallyDrop<Vec<i64>> = ManuallyDrop::new(sa_raw.into_vec());
@@ -321,12 +306,18 @@ mod tests {
 
     use super::*;
 
+    fn ranges(groups: impl Fn(Base) -> Range<usize>) -> [Range<usize>; 5] {
+        [Base::A, Base::C, Base::G, Base::N, Base::U].map(groups)
+    }
+
     #[test]
-    fn partition_splits_by_symbol() {
+    fn partition_splits_by_base() {
         let index = IndexedSequence::build(vec![1, 3, 2, 5, SENTINEL], None).unwrap();
         let view = index.view();
-        assert_eq!(view.partition::<6>(&(0..view.len()), 0), [1, 2, 3, 4, 4, 5]);
-        assert_eq!(view.partition::<6>(&(2..2), 0), [2; 6]);
+        let groups = view.partition(&(0..view.len()), 0);
+        assert_eq!(ranges(groups), [1..2, 2..3, 3..4, 4..4, 4..5]);
+        let groups = view.partition(&(2..2), 0);
+        assert_eq!(ranges(groups), [2..2, 2..2, 2..2, 2..2, 2..2]);
     }
 
     #[test]
@@ -338,23 +329,23 @@ mod tests {
             .collect();
         let index = IndexedSequence::build(sequence, None).unwrap();
         let view = index.view();
-        let ends = view.partition::<4>(&(0..view.len()), 0);
-        assert!(ends[2] - ends[1] > LINEAR_PARTITION_CUTOFF);
+        let group = view.partition(&(0..view.len()), 0)(Base::C);
+        assert!(group.len() > LINEAR_PARTITION_CUTOFF);
 
         for len in [1, LINEAR_PARTITION_CUTOFF, LINEAR_PARTITION_CUTOFF + 1] {
-            let range = ends[1]..ends[1] + len;
-            let mut expected = [range.start; 4];
-            for &pos in view.suffix_positions(range.clone()) {
-                let symbol = view
-                    .sequence()
-                    .get(pos as usize + 1)
-                    .copied()
-                    .unwrap_or(SENTINEL);
-                for end in &mut expected[usize::from(symbol)..] {
-                    *end += 1;
-                }
-            }
-            assert_eq!(view.partition::<4>(&range, 1), expected, "{len} suffixes");
+            let range = group.start..group.start + len;
+            let symbols: Vec<_> = view
+                .suffix_positions(range.clone())
+                .map(|pos| view.sequence().get(pos + 1).copied())
+                .map(|symbol| symbol.unwrap_or(SENTINEL))
+                .collect();
+            let expected = |base: Base| {
+                let rank = base.as_u8();
+                let start = range.start + symbols.iter().filter(|&&symbol| symbol < rank).count();
+                start..start + symbols.iter().filter(|&&symbol| symbol == rank).count()
+            };
+            let groups = view.partition(&range, 1);
+            assert_eq!(ranges(groups), ranges(expected), "{len} suffixes");
         }
     }
 
@@ -367,6 +358,8 @@ mod tests {
         assert_eq!(view.bases_until(6, usize::MAX), [Base::G, Base::U, Base::N]);
         assert_eq!(view.bases_until(6, 2), [Base::U, Base::N]);
         assert_eq!(view.bases_until(2, 9), [Base::A, Base::C]);
+        assert_eq!(view.base_at(3), Some(Base::G));
+        assert_eq!(view.base_before(2), Some(Base::C));
 
         // On a separator, at the edges and past the end there is nothing to read.
         assert!(view.bases_from(2, 5).is_empty());
@@ -374,6 +367,8 @@ mod tests {
         assert!(view.bases_until(3, 5).is_empty());
         assert!(view.bases_until(0, 1).is_empty());
         assert!(view.bases_until(8, 1).is_empty());
+        assert_eq!([2, 7].map(|pos| view.base_at(pos)), [None; 2]);
+        assert_eq!([0, 3, 8].map(|pos| view.base_before(pos)), [None; 3]);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Independent seed eligibility checks over normalized domain values.
 //!
-//! `enumerate_seed_spans` is the reference algorithm; it never traverses a suffix
-//! array. `assert_seeds_match_enumeration` builds production registries and compares
-//! their seeds with that reference. `Base`, `Sequence`, and `Strand` remain the
+//! `naive_seeding` is the reference algorithm; it never traverses a suffix
+//! array. `assert_seeds_match_enumeration` builds a production index and compares
+//! its seeds with that reference. `Base`, `Sequence`, and `Strand` remain the
 //! shared representations; seed eligibility and strand arrangement are checked
 //! explicitly here.
 
@@ -14,7 +14,7 @@ use crate::{Base, SeedConfig, Sequence, Strand, TargetIndex};
 ///
 /// Alongside the query's 5' -> 3' order, the forward strand uses reverse(target)
 /// and the reverse strand uses complement(target). Constructing those views here
-/// checks the target registry's orientation independently; base complementation
+/// checks the target index's orientation independently; base complementation
 /// itself belongs to `Base` and is shared.
 pub(crate) fn target_in_duplex_order(target: &[Base], strand: Strand) -> Vec<Base> {
     match strand {

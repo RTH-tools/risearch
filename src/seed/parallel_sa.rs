@@ -1,250 +1,192 @@
-//! Parallel suffix-array traversal kernel for seed search.
+//! Finds seeds by walking the query and target suffix arrays together.
 
 use std::ops::Range;
 
 use crate::config::SeedConfig;
 use crate::index::IndexedSequenceView;
-use crate::types::Base;
+use crate::types::{Base, PairType};
 
-/// A raw seed candidate emitted by the parallel SA traversal.
-#[derive(Debug, Clone)]
-pub(super) struct SeedMatch {
-    pub query_interval: Range<usize>,
-    pub target_interval: Range<usize>,
-    pub seed_len: usize,
-}
+use super::SeedHit;
 
-pub(super) fn traverse<F: FnMut(SeedMatch)>(
+/// Calls `on_match` for every seed selected for extension.
+/// `query` is an index of just the `seed_interval`.
+pub(super) fn traverse<F: FnMut(SeedHit)>(
     query: IndexedSequenceView<'_>,
     target: IndexedSequenceView<'_>,
+    seed_interval: Range<usize>,
     min_len: usize,
-    max_len: usize,
     config: &SeedConfig,
     on_match: &mut F,
 ) {
-    if min_len > max_len || query.is_empty() || target.is_empty() {
-        return;
-    }
-
+    let (query_sa, target_sa) = (0..query.len(), 0..target.len());
     let mut traverser = ParallelSaTraverser {
         query,
         target,
+        interval_start: seed_interval.start,
         min_len,
-        max_len,
-        max_mm: config.max_mismatches,
+        max_len: seed_interval.len(),
+        max_mismatches: config.max_mismatches,
         min_prefix: config.min_prefix_matches,
         min_suffix: config.min_suffix_matches,
+        no_max_prune: config.no_max_prune,
         on_match,
     };
-    let q_range = 0..traverser.query.len();
-    let t_range = 0..traverser.target.len();
-
     if config.seed_wobble {
-        traverser.recurse::<true>(&q_range, &t_range, 0, 0, 0);
+        traverser.recurse::<true>(query_sa, target_sa, 0, 0, 0);
     } else {
-        traverser.recurse::<false>(&q_range, &t_range, 0, 0, 0);
+        traverser.recurse::<false>(query_sa, target_sa, 0, 0, 0);
     }
 }
 
-struct ParallelSaTraverser<'a, F: FnMut(SeedMatch)> {
+struct ParallelSaTraverser<'a, F: FnMut(SeedHit)> {
     query: IndexedSequenceView<'a>,
     target: IndexedSequenceView<'a>,
+    interval_start: usize,
     min_len: usize,
     max_len: usize,
-    max_mm: usize,
+    max_mismatches: usize,
     min_prefix: usize,
     min_suffix: usize,
+    no_max_prune: bool,
     on_match: &'a mut F,
 }
 
-impl<F: FnMut(SeedMatch)> ParallelSaTraverser<'_, F> {
-    #[inline(always)]
-    fn should_emit(&self, depth: usize, match_streak: usize, mm_count: usize) -> bool {
-        // Interrupted seeds must not contain a complete perfect sub-seed.
-        // can_mismatch_next prevents crossing such a run internally; this
-        // condition also excludes it at the trailing end.
-        depth >= self.min_len
-            && depth <= self.max_len
-            && (mm_count == 0 || (match_streak >= self.min_suffix && match_streak < self.min_len))
-    }
-
-    #[inline(always)]
-    fn can_mismatch_next(&self, depth: usize, match_streak: usize, mm_count: usize) -> bool {
-        let next_depth = depth + 1;
-        self.max_mm > 0
-            && mm_count < self.max_mm
-            && next_depth > self.min_prefix
-            && match_streak < self.min_len
-            && self.max_len - next_depth >= self.min_suffix
-    }
-    #[inline(always)]
+impl<F: FnMut(SeedHit)> ParallelSaTraverser<'_, F> {
     fn recurse<const WOBBLE: bool>(
         &mut self,
-        query_sa: &Range<usize>,
-        target_sa: &Range<usize>,
+        query_sa: Range<usize>,
+        target_sa: Range<usize>,
         depth: usize,
-        match_streak: usize,
-        mm_count: usize,
+        streak: usize,
+        mismatches: usize,
     ) {
-        if self.should_emit(depth, match_streak, mm_count) {
-            (self.on_match)(SeedMatch {
-                query_interval: query_sa.start..query_sa.end,
-                target_interval: target_sa.start..target_sa.end,
-                seed_len: depth,
-            });
+        if self.should_emit(depth, streak, mismatches) {
+            self.report::<WOBBLE>(query_sa.clone(), target_sa.clone(), depth);
         }
-
-        if depth >= self.max_len {
-            return;
-        }
-
         if query_sa.len() == 1 && target_sa.len() == 1 {
-            self.recurse_singleton::<WOBBLE>(
-                query_sa.start,
-                target_sa.start,
-                depth,
-                match_streak,
-                mm_count,
-            );
-            return;
-        }
-        if query_sa.len() == 1 {
-            self.recurse_half_singleton::<WOBBLE, true>(
-                query_sa.start,
-                target_sa,
-                depth,
-                match_streak,
-                mm_count,
-            );
-            return;
-        }
-        if target_sa.len() == 1 {
-            self.recurse_half_singleton::<WOBBLE, false>(
-                target_sa.start,
-                query_sa,
-                depth,
-                match_streak,
-                mm_count,
-            );
+            self.scan::<WOBBLE>(query_sa, target_sa, depth, streak, mismatches);
             return;
         }
 
-        let query_groups = self.query.partition_by_base(query_sa, depth);
-        let target_groups = self.target.partition_by_base(target_sa, depth);
-
-        let next_depth = depth + 1;
-        let ms = match_streak + 1;
-        let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
-
-        for query_base in Base::CONCRETE {
-            let q = query_groups(query_base);
-            if q.is_empty() {
-                continue;
-            }
-
-            for target_base in Base::CONCRETE {
-                let t = target_groups(target_base);
-                if t.is_empty() {
+        let query_groups = self.query.partition(&query_sa, depth);
+        let target_groups = self.target.partition(&target_sa, depth);
+        for q in Base::CONCRETE {
+            for t in Base::CONCRETE {
+                let (query_sa, target_sa) = (query_groups(q), target_groups(t));
+                if query_sa.is_empty() || target_sa.is_empty() {
                     continue;
                 }
-
-                if query_base.pair_type(target_base).is_match(WOBBLE) {
-                    self.recurse::<WOBBLE>(&q, &t, next_depth, ms, mm_count);
-                } else if can_mm {
-                    self.recurse::<WOBBLE>(&q, &t, next_depth, 0, mm_count + 1);
+                let next = self.next_column::<WOBBLE>(q, t, depth, streak, mismatches);
+                if let Some((streak, mismatches)) = next {
+                    self.recurse::<WOBBLE>(query_sa, target_sa, depth + 1, streak, mismatches);
                 }
             }
         }
     }
 
-    /// Half-singleton: one SA interval has a single entry, the other has multiple.
-    /// `Q_SINGLETON=true` -> query is the single entry, partition target.
-    /// `Q_SINGLETON=false` -> target is the single entry, partition query.
+    /// Only one suffix left on each side, so compare them directly.
     #[inline(always)]
-    fn recurse_half_singleton<const WOBBLE: bool, const Q_SINGLETON: bool>(
+    fn scan<const WOBBLE: bool>(
         &mut self,
-        singleton_sa_idx: usize,
-        multi_sa: &Range<usize>,
-        depth: usize,
-        match_streak: usize,
-        mm_count: usize,
+        query_sa: Range<usize>,
+        target_sa: Range<usize>,
+        mut depth: usize,
+        mut streak: usize,
+        mut mismatches: usize,
     ) {
-        let (singleton, multi) = if Q_SINGLETON {
-            (self.query, self.target)
-        } else {
-            (self.target, self.query)
-        };
-
-        // SAFETY: traversal intervals only contain valid SA indices.
-        let Some(singleton_base) = (unsafe { singleton.base_unchecked(singleton_sa_idx, depth) })
-        else {
-            return;
-        };
-        if singleton_base == Base::N {
-            return;
-        }
-
-        let groups = multi.partition_by_base(multi_sa, depth);
-        let d1 = depth + 1;
-        let can_mm = self.can_mismatch_next(depth, match_streak, mm_count);
-        let singleton_range = singleton_sa_idx..singleton_sa_idx + 1;
-        let ms = match_streak + 1;
-        let mm1 = mm_count + 1;
-
-        for multi_base in Base::CONCRETE {
-            let multi_range = groups(multi_base);
-            if multi_range.is_empty() {
-                continue;
-            }
-            let (query_sa, target_sa) = if Q_SINGLETON {
-                (&singleton_range, &multi_range)
-            } else {
-                (&multi_range, &singleton_range)
-            };
-            if singleton_base.pair_type(multi_base).is_match(WOBBLE) {
-                self.recurse::<WOBBLE>(query_sa, target_sa, d1, ms, mm_count);
-            } else if can_mm {
-                self.recurse::<WOBBLE>(query_sa, target_sa, d1, 0, mm1);
+        let query_bases = self.query.suffix_bases(query_sa.start, depth);
+        let target_bases = self.target.suffix_bases(target_sa.start, depth);
+        for (q, t) in query_bases.zip(target_bases) {
+            let next = self.next_column::<WOBBLE>(q, t, depth, streak, mismatches);
+            let Some(next) = next else { return };
+            (streak, mismatches) = next;
+            depth += 1;
+            if self.should_emit(depth, streak, mismatches) {
+                self.report::<WOBBLE>(query_sa.clone(), target_sa.clone(), depth);
             }
         }
     }
 
-    /// Both-singleton fast path: tight linear scan when both SA intervals have one entry.
-    ///
-    /// Assumes the caller already handled emission at the current depth, then advances
-    /// linearly and emits only for newly reached depths.
+    /// The new streak and mismatch count, or `None` if this column can't be added.
     #[inline(always)]
-    fn recurse_singleton<const WOBBLE: bool>(
+    fn next_column<const WOBBLE: bool>(
+        &self,
+        query_base: Base,
+        target_base: Base,
+        depth: usize,
+        streak: usize,
+        mismatches: usize,
+    ) -> Option<(usize, usize)> {
+        match query_base.pair_type(target_base) {
+            PairType::Ambiguous => None,
+            pair if pair.is_match(WOBBLE) => self
+                .can_match(streak, mismatches)
+                .then_some((streak + 1, mismatches)),
+            _ => self
+                .can_mismatch(depth, streak, mismatches)
+                .then_some((0, mismatches + 1)),
+        }
+    }
+
+    /// After a mismatch, `min_len` pairs in a row would be a seed of their own.
+    #[inline(always)]
+    fn can_match(&self, streak: usize, mismatches: usize) -> bool {
+        mismatches == 0 || streak + 1 < self.min_len
+    }
+
+    /// Not right after a perfect seed, and only if the suffix still fits.
+    #[inline(always)]
+    fn can_mismatch(&self, depth: usize, streak: usize, mismatches: usize) -> bool {
+        mismatches < self.max_mismatches
+            && depth >= self.min_prefix
+            && streak < self.min_len
+            && self.min_suffix < self.max_len - depth
+    }
+
+    #[inline(always)]
+    fn should_emit(&self, depth: usize, streak: usize, mismatches: usize) -> bool {
+        depth >= self.min_len && (mismatches == 0 || streak >= self.min_suffix)
+    }
+
+    /// Skips seeds that can still grow by a pair, unless `no_max_prune` is set.
+    #[inline(never)]
+    fn report<const WOBBLE: bool>(
         &mut self,
-        query_sa_idx: usize,
-        target_sa_idx: usize,
-        mut depth: usize,
-        mut match_streak: usize,
-        mut mm_count: usize,
+        query_sa: Range<usize>,
+        target_sa: Range<usize>,
+        len: usize,
     ) {
-        let query_bases = self.query.suffix_bases(query_sa_idx, depth);
-        let target_bases = self.target.suffix_bases(target_sa_idx, depth);
-        for (query_base, target_base) in query_bases.zip(target_bases) {
-            if depth >= self.max_len || query_base == Base::N || target_base == Base::N {
-                return;
-            }
+        // One bit per base that pairs with `base`.
+        let partners = |base: Option<Base>| -> u8 {
+            base.map_or(0, |q| {
+                Base::CONCRETE
+                    .into_iter()
+                    .filter(|&t| q.pair_type(t).is_match(WOBBLE))
+                    .map(|t| 1 << t.as_u8())
+                    .sum()
+            })
+        };
+        let pairs = |mask: u8, base: Option<Base>| base.is_some_and(|t| mask >> t.as_u8() & 1 != 0);
 
-            if query_base.pair_type(target_base).is_match(WOBBLE) {
-                match_streak += 1;
-            } else if self.can_mismatch_next(depth, match_streak, mm_count) {
-                mm_count += 1;
-                match_streak = 0;
-            } else {
-                return;
-            }
-            depth += 1;
+        for query_pos in self.query.suffix_positions(query_sa) {
+            let query_start = self.interval_start + query_pos;
+            let before = partners(self.query.base_before(query_pos));
+            let after = partners(self.query.base_at(query_pos + len));
+            let prune = !self.no_max_prune && before | after != 0;
 
-            if self.should_emit(depth, match_streak, mm_count) {
-                (self.on_match)(SeedMatch {
-                    query_interval: query_sa_idx..query_sa_idx + 1,
-                    target_interval: target_sa_idx..target_sa_idx + 1,
-                    seed_len: depth,
-                });
+            for target_start in self.target.suffix_positions(target_sa.clone()) {
+                // `|` beats `||` on mismatch searches.
+                let can_grow = || {
+                    pairs(before, self.target.base_before(target_start))
+                        | pairs(after, self.target.base_at(target_start + len))
+                };
+                if !(prune && can_grow()) {
+                    (self.on_match)(SeedHit {
+                        query_start,
+                        target_start,
+                        len,
+                    });
+                }
             }
         }
     }
@@ -259,25 +201,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pruning_predicates_respect_the_suffix_and_mismatch_bounds() {
+    fn rules_at_their_limits() {
         let seq = Sequence::from(vec![Base::A, Base::C]);
-        let prepared = IndexedSequence::from_bases(&seq, None).unwrap();
+        let prepared = IndexedSequence::from_bases(&seq).unwrap();
         let view = prepared.view();
-        let mut sink = |_: SeedMatch| {};
+        let mut sink = |_: SeedHit| {};
         let traverser = ParallelSaTraverser {
             query: view,
             target: view,
+            interval_start: 0,
             min_len: 4,
             max_len: 8,
-            max_mm: 2,
+            max_mismatches: 2,
             min_prefix: 1,
             min_suffix: 3,
+            no_max_prune: false,
             on_match: &mut sink,
         };
 
-        assert!(traverser.can_mismatch_next(2, 0, 0));
-        // max_len - next_depth = 1, short of min_suffix.
-        assert!(!traverser.can_mismatch_next(6, 0, 0));
+        assert!(traverser.can_match(3, 0));
+        assert!(traverser.can_match(2, 1));
+        assert!(!traverser.can_match(3, 1), "completes a perfect seed");
+
+        assert!(traverser.can_mismatch(1, 1, 0));
+        assert!(!traverser.can_mismatch(0, 0, 0), "inside the prefix");
+        assert!(traverser.can_mismatch(4, 3, 1));
+        assert!(!traverser.can_mismatch(4, 3, 2), "over the budget");
+        assert!(!traverser.can_mismatch(4, 4, 0), "follows a perfect seed");
+        assert!(!traverser.can_mismatch(5, 3, 1), "no room for the suffix");
+
+        assert!(traverser.should_emit(4, 4, 0));
+        assert!(!traverser.should_emit(3, 3, 0), "too short");
+        assert!(traverser.should_emit(5, 3, 1));
+        assert!(!traverser.should_emit(5, 2, 1), "suffix not reached");
     }
 
     #[test]
@@ -285,77 +241,54 @@ mod tests {
         let len = 40;
         let query = vec![Base::A; len];
         let target = vec![Base::U; len];
-        let prepared_query = IndexedSequence::from_bases(&query, None).unwrap();
-        let prepared_target = IndexedSequence::from_bases(&target, None).unwrap();
+        let prepared_query = IndexedSequence::from_bases(&query).unwrap();
+        let prepared_target = IndexedSequence::from_bases(&target).unwrap();
         let query_suffixes = prepared_query.view();
         let target_suffixes = prepared_target.view();
         let mut emitted_lengths = Vec::new();
 
-        // Every suffix is retained, so each depth partitions a multi-suffix
-        // interval in which one suffix ends at the current depth.
+        // All suffixes are kept, so one of them ends at every depth.
         assert_eq!(query_suffixes.len(), len);
         traverse(
             query_suffixes,
             target_suffixes,
+            0..len,
             len,
-            len + 1,
             &SeedConfig {
                 min_suffix_matches: 0,
                 ..Default::default()
             },
-            &mut |seed| emitted_lengths.push(seed.seed_len),
+            &mut |seed| emitted_lengths.push(seed.len),
         );
 
         assert_eq!(emitted_lengths, [len]);
     }
 
     #[test]
-    fn singleton_handoff_does_not_double_emit() {
-        // Distinct first symbols force singleton intervals at depth=1 in both
-        // query and target branches, exercising the singleton fast-path handoff.
+    fn scan_does_not_repeat_a_seed() {
+        // The first bases differ, so one suffix is left on each side after one column.
         let q_seq = Sequence::from(vec![Base::A, Base::C]);
         let t_seq = Sequence::from(vec![Base::U, Base::G]);
-        let prepared_query = IndexedSequence::from_bases(&q_seq, None).unwrap();
-        let prepared_target = IndexedSequence::from_bases(&t_seq, None).unwrap();
-        let query = prepared_query.view();
-        let target = prepared_target.view();
+        let prepared_query = IndexedSequence::from_bases(&q_seq).unwrap();
+        let prepared_target = IndexedSequence::from_bases(&t_seq).unwrap();
 
-        let cfg = SeedConfig {
-            seed_start: None,
-            seed_end: None,
-            seed_length: Some(1),
+        let config = SeedConfig {
             seed_wobble: false,
-            no_max_prune: false,
-            max_mismatches: 0,
-            min_prefix_matches: 1,
-            min_suffix_matches: 0,
+            no_max_prune: true,
+            ..Default::default()
         };
         let mut seen = std::collections::HashSet::new();
-        let mut ctx = ParallelSaTraverser {
-            query,
-            target,
-            min_len: 1,
-            max_len: 2,
-            max_mm: cfg.max_mismatches,
-            min_prefix: cfg.min_prefix_matches,
-            min_suffix: cfg.min_suffix_matches,
-            on_match: &mut |m| {
-                assert!(
-                    seen.insert((
-                        m.query_interval.start,
-                        m.query_interval.end,
-                        m.target_interval.start,
-                        m.target_interval.end,
-                        m.seed_len
-                    )),
-                    "duplicate seed match emitted: {:?}",
-                    m
-                );
+        traverse(
+            prepared_query.view(),
+            prepared_target.view(),
+            0..2,
+            1,
+            &config,
+            &mut |seed| {
+                let place = (seed.query_start, seed.target_start, seed.len);
+                assert!(seen.insert(place), "reported twice: {seed:?}");
             },
-        };
-
-        let q_range = 0..ctx.query.len();
-        let t_range = 0..ctx.target.len();
-        ctx.recurse::<false>(&q_range, &t_range, 0, 0, 0);
+        );
+        assert_eq!(seen.len(), 3);
     }
 }

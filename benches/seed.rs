@@ -179,8 +179,8 @@ fn bench_seed_query_scaling(c: &mut Criterion) {
 
     let seed_config = mismatch_seed_config(7, 1, 2, 2, true);
 
-    // Hold target size fixed and measure how global query traversal scales
-    // as more queries are packed into the combined query corpus.
+    // Hold target size fixed and measure how seeding time grows with the
+    // number of queries.
     for query_count in [1, 10, 50, 100] {
         let dataset = build_production_dataset(query_count, 22, 100_000);
         group.bench_with_input(

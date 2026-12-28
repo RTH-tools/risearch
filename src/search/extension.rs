@@ -158,9 +158,13 @@ mod tests {
         let query = bases(QUERY);
         // `N` keeps target positions off zero.
         let target = bases(&format!("NNN{TARGET}NN"));
-        let target = IndexedSequence::from_bases(&target, None).unwrap();
+        let target = IndexedSequence::from_bases(&target).unwrap();
         let target = target.view();
-        let seed = SeedHit::new(3, 5, 2);
+        let seed = SeedHit {
+            query_start: 3,
+            target_start: 5,
+            len: 2,
+        };
         let model = model();
         let mut engine = ExtensionEngine::new(max_extension, &model);
 
