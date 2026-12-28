@@ -27,8 +27,8 @@ fn cmd_index(input: &Path, output: &Path, threads: Option<NonZeroUsize>) -> Resu
     info!("Creating index: {:?} -> {:?}", input, output);
     validate_output_parent(output)?;
     let targets = read_input(input).context("Failed to read targets")?;
-    let index = TargetIndex::build(targets, threads).context("Failed to create index")?;
-    index.write(output).context("Failed to write index")?;
+    TargetIndex::write(output, || TargetIndex::build(targets, threads))
+        .context("Failed to create index")?;
     info!("Index saved to {:?}", output);
     Ok(())
 }

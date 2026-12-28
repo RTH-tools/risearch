@@ -114,11 +114,12 @@ impl TargetIndex {
         })
     }
 
-    /// Write this index to `output`.
+    /// Write the index that `build` returns to `output`.
     ///
+    /// `output` is opened before `build` runs, so a bad path doesn't cost a build.
     /// Regular paths are written atomically via a synced sibling temp file and
     /// rename. Character devices (e.g. `/dev/null`) are written directly.
-    pub fn write(&self, output: &Path) -> Result<()> {
+    pub fn write(output: &Path, build: impl FnOnce() -> Result<Self>) -> Result<()> {
         let at_output = |err: io::Error| {
             io::Error::new(err.kind(), format!("{err} writing `{}`", output.display()))
         };
@@ -152,7 +153,7 @@ impl TargetIndex {
             }
         };
 
-        match &self.repr {
+        match &build()?.repr {
             Repr::Owned(owned) => {
                 let mut buf = BufWriter::new(&mut *file);
                 buf.write_all(&header(FORMAT_VERSION)).map_err(at_output)?;
@@ -509,10 +510,10 @@ mod tests {
             let index_path = NamedTempFile::new().unwrap().into_temp_path();
             let copy_path = NamedTempFile::new().unwrap().into_temp_path();
 
+            TargetIndex::write(&index_path, || TargetIndex::build(records.clone(), None)).unwrap();
+            TargetIndex::write(&copy_path, || TargetIndex::open(&index_path)).unwrap();
             let built = TargetIndex::build(records.clone(), None).unwrap();
-            built.write(&index_path).unwrap();
             let mapped = TargetIndex::open(&index_path).unwrap();
-            mapped.write(&copy_path).unwrap();
 
             prop_assert_eq!(
                 fs_err::read(&index_path).unwrap(),
@@ -647,10 +648,10 @@ mod tests {
         new: TargetIndex,
     ) {
         let path = NamedTempFile::new().unwrap().into_temp_path();
-        old.write(&path).unwrap();
+        TargetIndex::write(&path, || Ok(old)).unwrap();
         let open = TargetIndex::open(&path).unwrap();
 
-        new.write(&path).unwrap();
+        TargetIndex::write(&path, || Ok(new)).unwrap();
 
         assert_eq!(open.get_id(0), "old");
         assert_eq!(open.view().bases_from(4097, usize::MAX).len(), 4096);
@@ -660,17 +661,17 @@ mod tests {
     /// `/dev` takes no sibling temp file, and Linux rejects fsync on `/dev/null`.
     #[rstest]
     fn device_output_is_written_directly(target_index: TargetIndex) {
-        target_index.write(Path::new("/dev/null")).unwrap();
+        TargetIndex::write(Path::new("/dev/null"), || Ok(target_index)).unwrap();
         assert!(fs_err::metadata("/dev/null")
             .unwrap()
             .file_type()
             .is_char_device());
     }
 
-    #[rstest]
-    fn directory_output_is_rejected_without_leaving_temp_files(target_index: TargetIndex) {
+    #[test]
+    fn directory_output_is_rejected_without_leaving_temp_files() {
         let dir = tempdir().unwrap();
-        let err = target_index.write(dir.path()).unwrap_err();
+        let err = TargetIndex::write(dir.path(), || panic!("built for a bad output")).unwrap_err();
         assert!(matches!(err, Error::Output(_)), "{err}");
         assert_eq!(fs_err::read_dir(dir.path()).unwrap().count(), 0);
     }

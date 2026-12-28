@@ -144,7 +144,7 @@ fn build_index(
     let threads = thread_count(threads)?;
     py.detach(|| {
         let targets = read_sequences(&fasta)?;
-        TargetIndex::build(targets, threads)?.write(&output)
+        TargetIndex::write(&output, || TargetIndex::build(targets, threads))
     })?;
     Ok(())
 }

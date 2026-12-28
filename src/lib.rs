@@ -12,7 +12,7 @@
 //! use risearch::TargetIndex;
 //!
 //! let targets = read_sequences(Path::new("targets.fa"))?;
-//! TargetIndex::build(targets, None)?.write(Path::new("targets.idx"))?;
+//! TargetIndex::write(Path::new("targets.idx"), || TargetIndex::build(targets, None))?;
 //! # Ok::<(), risearch::Error>(())
 //! ```
 //!
