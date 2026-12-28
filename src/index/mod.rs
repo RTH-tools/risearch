@@ -151,6 +151,8 @@ impl TargetIndex {
                 // tempfile defaults to 0o600; 0o666 gives the umask-based mode `File::create` would.
                 tmp.insert(
                     Builder::new()
+                        .prefix(output.file_name().unwrap_or_default())
+                        .suffix(".tmp")
                         .permissions(Permissions::from_mode(0o666))
                         .tempfile_in(dir)
                         .map_err(at_output)?,
