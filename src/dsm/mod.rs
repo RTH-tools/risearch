@@ -25,6 +25,11 @@ pub use model::ScoringModel;
 /// Rank used for a missing base or a boundary in scoring tables.
 pub(crate) const GAP: u8 = 0;
 
+/// No table entry may be larger than this, positive or negative.
+///
+/// Fits an unobserved step (20 kcal/mol) plus the highest penalty on two bases (50 each).
+pub(crate) const MAX_ENERGY: Energy = Energy(1_200_000);
+
 pub(crate) type DsmTable = [[[[i32; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT]; SYMBOL_COUNT];
 
 pub(crate) const DSM_FLAT_SIZE: usize = SYMBOL_COUNT.pow(4);

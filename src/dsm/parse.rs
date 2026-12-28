@@ -1,7 +1,6 @@
 //! Parse a user-provided long-form DSM TSV into an initiation offset and table.
 
-use super::{for_each_cell, DsmTable, DSM_HEADER, GAP};
-use crate::dp::MAX_TRANSITION_SCORE;
+use super::{for_each_cell, DsmTable, DSM_HEADER, GAP, MAX_ENERGY};
 use crate::error::{Error, Result};
 use crate::types::{Base, Energy, SYMBOL_COUNT};
 
@@ -40,10 +39,9 @@ pub(crate) fn parse_tsv(input: &str) -> Result<(Energy, DsmTable)> {
         let dg: f64 = dg
             .parse()
             .map_err(|e| Error::Dsm(format!("line {row}: invalid energy '{dg}': {e}")))?;
-        if Energy::try_from(-dg).is_ok_and(|e| i64::from(e.0) > MAX_TRANSITION_SCORE) {
+        if Energy::try_from(-dg).is_ok_and(|energy| energy > MAX_ENERGY) {
             return Err(Error::Dsm(format!(
-                "line {row}: energy {dg} is below the minimum of -{} kcal/mol",
-                Energy(MAX_TRANSITION_SCORE as i32)
+                "line {row}: energy {dg} is below the minimum of -{MAX_ENERGY} kcal/mol"
             )));
         }
         let cell = &mut cells[q1][q2][t1][t2];

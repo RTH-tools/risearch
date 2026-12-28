@@ -1,7 +1,10 @@
 use crate::alignment::AlignColumn;
-use crate::dp::{Gotoh, GotohRowProfile, GotohScoring};
-use crate::dsm::{flat_idx, ScoringModel, GAP};
+use crate::dp::{Gotoh, GotohRowProfile, GotohScoring, MAX_TRANSITION_SCORE};
+use crate::dsm::{flat_idx, ScoringModel, GAP, MAX_ENERGY};
 use crate::types::{Base, Energy};
+
+// The grid must be able to add up any table entry.
+const _: () = assert!(MAX_ENERGY.0 as i64 <= MAX_TRANSITION_SCORE);
 
 /// Type alias for a Gotoh engine powered by the standard scoring model.
 pub type GotohModel = Gotoh<ScoringModel>;

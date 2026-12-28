@@ -1,9 +1,8 @@
 use crate::error::Result;
 
-use crate::dp::MAX_TRANSITION_SCORE;
 use crate::types::{Base, DsmId, Energy, SYMBOL_COUNT};
 
-use super::{flat_idx, for_each_cell, DsmRegistry, DsmTable, DSM_FLAT_SIZE, GAP};
+use super::{flat_idx, for_each_cell, DsmRegistry, DsmTable, DSM_FLAT_SIZE, GAP, MAX_ENERGY};
 
 /// Penalty-adjusted flat scoring table for one orientation.
 ///
@@ -34,11 +33,9 @@ impl ScoringModel {
 
         for (i, &val) in table.iter().enumerate() {
             assert!(
-                (val as i64).unsigned_abs() <= MAX_TRANSITION_SCORE as u64,
-                "table entry {} = {} exceeds MAX_TRANSITION_SCORE bound {}",
-                i,
-                val,
-                MAX_TRANSITION_SCORE,
+                val.unsigned_abs() <= MAX_ENERGY.0.unsigned_abs(),
+                "table entry {i} = {val} is larger than {}",
+                MAX_ENERGY.0,
             );
         }
 
@@ -132,7 +129,7 @@ mod tests {
     fn ungapped_score_overflow_panics() {
         let mut source = empty_source();
         source[Base::G.as_usize()][Base::G.as_usize()][Base::C.as_usize()][Base::C.as_usize()] =
-            MAX_TRANSITION_SCORE as i32;
+            MAX_ENERGY.0;
         let model = ScoringModel::new(&source, Energy::from_kcal(0.0), Energy::from_kcal(0.0));
 
         model.ungapped_duplex_score(&[Base::G; 1_800], &[Base::C; 1_800]);
