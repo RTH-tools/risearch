@@ -213,19 +213,7 @@ mod tests {
     }
 
     fn expected(a: usize, b: usize, c: usize, d: usize) -> i32 {
-        let consumed = match (b, d) {
-            (0, 0) => 0,
-            (0, _) | (_, 0) => 1,
-            _ if a == 0
-                && c == 0
-                && !Base::from_u8(b as u8)
-                    .pair_type(Base::from_u8(d as u8))
-                    .is_match(true) =>
-            {
-                0
-            }
-            _ => 2,
-        };
+        let consumed = i32::from(b != 0) + i32::from(d != 0);
         source(a, b, c, d) - 17 * consumed
     }
 

@@ -128,6 +128,8 @@ Each set ships tables for 0, 25, 37, 42 and 50 °C, chosen with `-T`.
 Temperatures between those are interpolated; temperatures outside 0 to 50 °C are rejected.
 
 `-d` adds an energy penalty in kcal/mol for every nucleotide of the duplex, on both strands and including the seed, and the reported energy includes it.
+It is a rough stand-in for the cost of unfolding both RNAs before they bind, which the search does not model, and it favours short, stable duplexes.
+Leave it at 0 if you add accessibility energies yourself, or that cost is counted twice.
 
 ### Custom energy tables
 

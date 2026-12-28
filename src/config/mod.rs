@@ -224,7 +224,7 @@ impl SeedConfig {
 pub struct ScoreConfig {
     /// Which bundled dinucleotide stacking model to score with.
     pub dsm_id: DsmId,
-    /// Per-nucleotide extension penalty, included in the reported binding energy.
+    /// Penalty per duplex nucleotide, seed included, added to the reported binding energy.
     pub penalty: Energy,
     /// Temperature in °C the model is evaluated at.
     pub temperature: i32,

@@ -74,6 +74,10 @@ pub(crate) struct ScoreArgs {
         help = format!(
             "Penalty per duplex nucleotide, on both strands and including the seed, added to the reported binding energy (in kcal/mol, {MIN_PENALTY_KCAL}–{MAX_PENALTY_KCAL})"
         ),
+        long_help = format!(
+            "Penalty per duplex nucleotide, on both strands and including the seed, added to the reported binding energy (in kcal/mol, {MIN_PENALTY_KCAL}–{MAX_PENALTY_KCAL})\n\n\
+             A rough stand-in for the cost of unfolding both RNAs before they bind. Leave it at 0 if you add accessibility energies yourself."
+        ),
         default_value_t = ScoreConfig::default().penalty,
         value_parser = parse_penalty
     )]

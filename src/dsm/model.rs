@@ -16,19 +16,6 @@ pub struct ScoringModel {
 }
 
 impl ScoringModel {
-    #[inline]
-    fn ext_penalty_mult(q1: u8, q2: u8, t1: u8, t2: u8) -> i32 {
-        match (q2, t2) {
-            (GAP, GAP) => 0,
-            (GAP, _) | (_, GAP) => 1,
-            _ if q1 == GAP && t1 == GAP => {
-                let pair = Base::from_u8(q2).pair_type(Base::from_u8(t2));
-                2 * i32::from(pair.is_match(true))
-            }
-            _ => 2,
-        }
-    }
-
     /// Load the bundled table for `id` at `temperature` and apply `penalty`.
     pub(crate) fn load(id: &DsmId, temperature: i32, penalty: Energy) -> Result<Self> {
         let (initiation, source_table) = DsmRegistry::load(id, temperature)?;
@@ -41,8 +28,8 @@ impl ScoringModel {
         for_each_cell(|q1, q2, t1, t2| {
             let score = source_table[q1][q2][t1][t2];
             let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|rank| rank as u8);
-            let mult = Self::ext_penalty_mult(q1, q2, t1, t2);
-            table[flat_idx(q1, q2, t1, t2)] = score - penalty.0 * mult;
+            let added = i32::from(q2 != GAP) + i32::from(t2 != GAP);
+            table[flat_idx(q1, q2, t1, t2)] = score - penalty.0 * added;
         });
 
         for (i, &val) in table.iter().enumerate() {
@@ -151,43 +138,16 @@ mod tests {
         model.ungapped_duplex_score(&[Base::G; 1_800], &[Base::C; 1_800]);
     }
 
+    /// Summed over a duplex, this charges every nucleotide once.
     #[test]
-    fn anchor_penalty_uses_physical_wc_wobble_and_mismatch_pairs() {
-        let source = empty_source();
-        let unit = Energy::from_kcal(0.005);
-        let charged = ScoringModel::new(&source, Energy::from_kcal(0.0), unit);
-
-        for query in 0..SYMBOL_COUNT as u8 {
-            for target in 0..SYMBOL_COUNT as u8 {
-                let expected_mult = match (query, target) {
-                    (GAP, GAP) => 0,
-                    (GAP, _) | (_, GAP) => 1,
-                    (q, t) => {
-                        let pair = Base::from_u8(q).pair_type(Base::from_u8(t));
-                        2 * i32::from(pair.is_match(true))
-                    }
-                };
-                assert_eq!(
-                    charged.score(GAP, query, GAP, target),
-                    -unit.0 * expected_mult,
-                    "anchor penalty for physical pair {query:?}-{target:?}"
-                );
-            }
-        }
-    }
-
-    /// Summed over a duplex, this charges every nucleotide past the first pair once.
-    #[test]
-    fn a_later_column_pays_for_each_base_it_adds() {
+    fn a_column_pays_for_each_base_it_adds() {
         let unit = Energy::from_kcal(0.005);
         let charged = ScoringModel::new(&empty_source(), Energy::from_kcal(0.0), unit);
 
         for_each_cell(|q1, q2, t1, t2| {
             let [q1, q2, t1, t2] = [q1, q2, t1, t2].map(|rank| rank as u8);
-            if (q1, t1) != (GAP, GAP) {
-                let added = i32::from(q2 != GAP) + i32::from(t2 != GAP);
-                assert_eq!(charged.score(q1, q2, t1, t2), -unit.0 * added);
-            }
+            let added = i32::from(q2 != GAP) + i32::from(t2 != GAP);
+            assert_eq!(charged.score(q1, q2, t1, t2), -unit.0 * added);
         });
     }
 }

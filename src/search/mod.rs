@@ -639,7 +639,33 @@ mod tests {
     #[cfg(not(miri))]
     mod generated {
         use super::*;
+        use crate::dsm::DsmRegistry;
         use proptest::prelude::*;
+
+        /// Adds up each alignment from the raw table and charges every base once.
+        fn assert_energies_add_up(hits: &[SearchHit], config: &SearchConfig) {
+            let score = &config.score;
+            let (init, table) = DsmRegistry::load(&score.dsm_id, score.temperature).unwrap();
+            let rank = |base: Option<Base>| base.map_or(0, Base::as_usize);
+            for hit in hits {
+                let alignment = hit.alignment.as_ref().unwrap();
+                let mut columns = vec![(0, 0)];
+                columns.extend(
+                    alignment
+                        .iter()
+                        .map(|c| (rank(c.query()), rank(c.target()))),
+                );
+                columns.push((0, 0));
+
+                let stacking = columns
+                    .windows(2)
+                    .map(|step| table[step[0].0][step[1].0][step[0].1][step[1].1])
+                    .sum();
+                let bases = hit.query_range.len() + hit.target_range.len();
+                let expected = init - Energy(stacking) + score.penalty * bases;
+                assert_eq!(hit.energy, expected, "{hit:?}");
+            }
+        }
 
         proptest! {
             #[test]
@@ -699,12 +725,13 @@ mod tests {
                     (vec![b'G'; q.len()], vec![b'C'; target.len()]),
                     (vec![b'N'; q.len()], vec![b'N'; target.len()]),
                 ] {
-                    search_pair(
+                    let hits = search_pair(
                         std::str::from_utf8(&qcase).unwrap(),
                         std::str::from_utf8(&tcase).unwrap(),
                         &config,
                     )
                     .unwrap();
+                    assert_energies_add_up(&hits, &config);
                 }
 
                 // Planted case: always runs (no-panic), and under permissive
@@ -715,6 +742,7 @@ mod tests {
                     &config,
                 )
                 .unwrap();
+                assert_energies_add_up(&planted_hits, &config);
 
                 let permissive = threshold == i32::MAX
                     && mismatch == 0

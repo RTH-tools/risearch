@@ -101,8 +101,9 @@ def search(
         Energy model id (``t04``, ``slh04``, ``s95-rna-dna``, ``s95-dna-rna``)
         or path to a custom table.
     penalty
-        kcal/mol added per extended nucleotide; included in the reported
-        energy.
+        kcal/mol added for every nucleotide of the duplex, seed included; part
+        of the reported energy. A rough stand-in for the cost of unfolding both
+        RNAs, so leave it at 0 if you add accessibility energies yourself.
     temperature
         Temperature in °C, 0 to 50; ``None`` means 37. A custom table ignores
         it and logs a warning.
