@@ -40,6 +40,7 @@ pre-release-replacements = [
 default = ["cli", "mimalloc"]
 cli = ["dep:anyhow", "dep:clap", "dep:env_logger"]
 prof = []
+bench = []
 openmp = ["libsais/openmp"]
 
 [dependencies]
@@ -74,19 +75,22 @@ required-features = ["cli"]
 [[bench]]
 name = "format"
 harness = false
+required-features = ["bench"]
 
 [[bench]]
 name = "dp"
 harness = false
+required-features = ["bench"]
 
 [[bench]]
 name = "search"
 harness = false
-required-features = ["mimalloc"]
+required-features = ["bench", "mimalloc"]
 
 [[bench]]
 name = "seed"
 harness = false
+required-features = ["bench"]
 
 [profile.test]
 opt-level = 3

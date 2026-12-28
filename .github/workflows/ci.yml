@@ -68,7 +68,7 @@ jobs:
 
       - name: clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --workspace --all-targets --features prof -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features prof,bench -- -D warnings
 
       - name: docs
         if: ${{ !cancelled() }}

@@ -24,7 +24,7 @@ steps {
   }
   ["clippy"] {
     glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock")
-    check = "cargo clippy --locked --workspace --all-targets --features prof -- -D warnings"
+    check = "cargo clippy --locked --workspace --all-targets --features prof,bench -- -D warnings"
     depends = "cargo_fmt"
   }
   ["ty"] {

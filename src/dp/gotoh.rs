@@ -77,7 +77,7 @@ impl<S: GotohScoring> Gotoh<S> {
     /// Returns the best score and how far past the anchor it reaches in `q` and
     /// in `t`.
     #[cfg_attr(feature = "prof", inline(never))]
-    pub fn extend(
+    pub(crate) fn extend(
         &mut self,
         q: impl Iterator<Item = u8>,
         t: impl Iterator<Item = u8>,

@@ -1,12 +1,12 @@
 //! Benchmark seed detection: target and query scaling, mismatch seeding
 //!
-//! Run with: cargo bench --bench seed
+//! Run with: cargo bench --bench seed --features bench
 
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use risearch::bench_only::{seed_query, SeedHit};
 use risearch::config::SeedConfig;
-use risearch::seed::{seed_query, SeedHit};
 use risearch::seq::Sequence;
 use risearch::types::Base;
 use risearch::TargetIndex;

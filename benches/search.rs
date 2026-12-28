@@ -1,6 +1,6 @@
 //! Benchmark the production-shaped end-to-end search pipeline
 //!
-//! Run with: cargo bench --bench search
+//! Run with: cargo bench --bench search --features bench
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -9,9 +9,9 @@ use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rayon::ThreadPoolBuilder;
+use risearch::bench_only::seed_query;
 use risearch::config::{ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, SeedConfig};
 use risearch::search::run_search;
-use risearch::seed::seed_query;
 use risearch::seq::Sequence;
 use risearch::types::{Base, DsmId};
 use risearch::Energy;

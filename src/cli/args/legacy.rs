@@ -1,8 +1,8 @@
 use clap::ValueEnum;
 use log::warn;
 use risearch::config::OutputFormat;
-use risearch::dsm::DsmRegistry;
 use risearch::types::DsmId;
+use risearch::DsmRegistry;
 use std::path::PathBuf;
 use std::str::FromStr;
 

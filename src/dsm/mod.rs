@@ -101,7 +101,7 @@ impl DsmRegistry {
 
     /// Load a bundled table, interpolating between bracket temperatures if needed,
     /// or parse the user TSV at `id`, which is used as-is whatever `temperature` is.
-    pub fn load(id: &DsmId, temperature: i32) -> Result<(Energy, DsmTable)> {
+    pub(crate) fn load(id: &DsmId, temperature: i32) -> Result<(Energy, DsmTable)> {
         match id.0.as_str() {
             "s95-rna-dna" => Self::load_canonical("s95", temperature),
             "s95-dna-rna" => {

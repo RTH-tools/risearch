@@ -54,26 +54,36 @@
 //! [`rayon::ThreadPool::install`]. The library never creates or configures a
 //! pool.
 
-#[doc(hidden)]
-pub mod adapter;
+// Only `bench_only` exports some `pub` items.
+#![cfg_attr(not(feature = "bench"), allow(unreachable_pub))]
+
+pub(crate) mod adapter;
 pub mod alignment;
 pub mod config;
-#[doc(hidden)]
-pub mod dp;
-#[doc(hidden)]
-pub mod dsm;
+pub(crate) mod dp;
+pub(crate) mod dsm;
 pub mod error;
 pub mod fastx;
 pub(crate) mod index;
 pub mod output;
 pub mod search;
-#[doc(hidden)]
-pub mod seed;
+pub(crate) mod seed;
 pub mod seq;
 pub mod types; // Core domain types
 
+/// Internals the benches measure. Not public API.
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub mod bench_only {
+    pub use crate::adapter::gotoh::GotohModel;
+    pub use crate::dsm::ScoringModel;
+    pub use crate::output::format::format_hit_into;
+    pub use crate::seed::{seed_query, SeedHit};
+}
+
 // Re-exports for convenience
 pub use alignment::AlignColumn;
+pub use dsm::DsmRegistry;
 pub use error::{Error, Result};
 pub use index::TargetIndex;
 pub use seq::Sequence;

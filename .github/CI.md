@@ -44,12 +44,12 @@ It runs on pull requests only, because `github.event.pull_request.base.sha` is w
 With no explicit release type the tool derives one from the version numbers, and when the baseline version carries a prerelease suffix it classifies the change as major; a major bump satisfies every lint's requirement, so every lint is filtered out and the job passes having checked nothing.
 Both sides of a pull request read `3.0.0-alpha.1`, so that is the case here, and it will recur at every future prerelease.
 Pinning the level to minor runs the breaking-change lints and skips the additive ones, which is what a stability gate wants.
-`--default-features` is also deliberate: the default heuristic enables every feature that is not obviously unstable, which would pull in `openmp` and require an OpenMP toolchain on the runner for no gain, as no public item is gated on a non-default feature.
+`--default-features` is also deliberate: the default heuristic enables every feature that is not obviously unstable, which would pull in `openmp` and require an OpenMP toolchain on the runner for no gain, as the only public item gated on a non-default feature is the hidden `bench_only` module.
 There is no `--locked`; the tool has no such flag and builds both sides through manifests it generates itself.
 
 The gate covers only the documented tier.
-`cargo-semver-checks` excludes `#[doc(hidden)]` items from the public API, which matches the three tiers the crate already maintains: plain `pub` is supported and documented, `#[doc(hidden)] pub` is reachable only because bench targets and the binary compile as separate crates and carries no stability guarantee, and everything else is `pub(crate)`.
-Engine internals under `dp`, `dsm`, `seed` and `adapter` are therefore free to change without tripping this job.
+Engine internals under `dp`, `dsm`, `seed` and `adapter` are private modules, so they are free to change without tripping this job.
+Bench targets compile as separate crates, so the internals they measure are re-exported from `bench_only`, which exists only with the `bench` feature and carries no stability guarantee.
 To land an intentional breaking change, apply the `semver-breaking` label to the pull request, which skips the job and leaves the decision recorded on the PR.
 Breaking changes are expected while the crate is in alpha, so the job exists to force that decision to be explicit rather than to forbid it.
 Do not reach for `continue-on-error`: a job that reports green is a job nobody reads.

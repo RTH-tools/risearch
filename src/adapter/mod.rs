@@ -1,1 +1,1 @@
-pub mod gotoh;
+pub(crate) mod gotoh;

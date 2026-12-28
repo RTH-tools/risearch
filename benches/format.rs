@@ -1,13 +1,13 @@
 //! Benchmark hit formatting across the output formats
 //!
-//! Run with: cargo bench --bench format
+//! Run with: cargo bench --bench format --features bench
 
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use risearch::alignment::AlignColumn;
+use risearch::bench_only::format_hit_into;
 use risearch::config::OutputFormat;
-use risearch::output::format::format_hit_into;
 use risearch::search::SearchHit;
 use risearch::types::{Base, Energy, Strand};
 

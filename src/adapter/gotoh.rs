@@ -13,7 +13,7 @@ impl GotohModel {
     /// [`Gotoh::extend`] over bases. Both windows start with the anchor pair.
     ///
     /// Returns the best score and the query and target bases it adds.
-    pub(crate) fn extend_bases<'a>(
+    pub fn extend_bases<'a>(
         &mut self,
         query: impl Iterator<Item = &'a Base>,
         target: impl Iterator<Item = &'a Base>,

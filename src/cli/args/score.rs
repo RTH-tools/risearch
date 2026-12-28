@@ -2,8 +2,8 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use risearch::config::{
     ScoreConfig, MAX_PENALTY_KCAL, MAX_TEMPERATURE_C, MIN_PENALTY_KCAL, MIN_TEMPERATURE_C,
 };
-use risearch::dsm::DsmRegistry;
 use risearch::types::{DsmId, Energy};
+use risearch::DsmRegistry;
 use std::path::Path;
 
 fn parse_penalty(s: &str) -> Result<Energy, String> {

@@ -16,7 +16,7 @@ pub struct ScoringModel {
 
 impl ScoringModel {
     /// Load the bundled table for `id` at `temperature` and apply `penalty`.
-    pub(crate) fn load(id: &DsmId, temperature: i32, penalty: Energy) -> Result<Self> {
+    pub fn load(id: &DsmId, temperature: i32, penalty: Energy) -> Result<Self> {
         let (initiation, source_table) = DsmRegistry::load(id, temperature)?;
         Ok(Self::new(&source_table, initiation, penalty))
     }

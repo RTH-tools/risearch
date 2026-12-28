@@ -11,8 +11,8 @@ mod init;
 mod reference_tests;
 mod scoring;
 
-pub use gotoh::Gotoh;
-pub use scoring::{GotohRowProfile, GotohScoring};
+pub(crate) use gotoh::Gotoh;
+pub(crate) use scoring::{GotohRowProfile, GotohScoring};
 use std::cmp::max;
 
 /// Most symbols past the anchor, per side, that [`Gotoh::extend`] accepts.
