@@ -1,9 +1,9 @@
-use std::cmp::max;
+use std::cmp::min;
 
 use crate::dp::gotoh::Gotoh;
 use crate::dp::scoring::GotohScoring;
 
-use super::{BestScore, DpCell, Scratch};
+use super::{BestCost, DpCell, Scratch};
 
 impl<S: GotohScoring> Gotoh<S> {
     /// Initialize DP boundary cells.
@@ -11,7 +11,7 @@ impl<S: GotohScoring> Gotoh<S> {
     /// Returns `true` when the main DP region (`i >= 3`, `j >= 3`) exists.
     /// Returns `false` when the matrix is too small for a main-loop pass.
     #[inline]
-    pub(super) fn init_frontier(scoring: &S, scratch: &mut Scratch, best: &mut BestScore) -> bool {
+    pub(super) fn init_frontier(scoring: &S, scratch: &mut Scratch, best: &mut BestCost) -> bool {
         let (q_ptr, t_ptr) = (scratch.q.as_ptr(), scratch.t.as_ptr());
         let (q_len, t_len) = (scratch.q.len(), scratch.t.len());
         let ptr = scratch.grid.as_mut_ptr();
@@ -125,7 +125,7 @@ impl<S: GotohScoring> Gotoh<S> {
                 let tc = *t_ptr.add(j);
                 let gt0_diag = (*ptr.add(j - 1)).gap_t;
                 let m1 = gt0_diag + scoring.close_target_gap(q1, t_prev, tc);
-                let gt1 = max(
+                let gt1 = min(
                     m1_prev + scoring.open_target_gap(q1, t_prev, tc),
                     gt1_prev + scoring.extend_target_gap(t_prev, tc),
                 );
@@ -173,12 +173,12 @@ impl<S: GotohScoring> Gotoh<S> {
             for j in 3..t_len {
                 let tc = *t_ptr.add(j);
                 let up = *ptr.add(width + j);
-                let m2 = max(
+                let m2 = min(
                     m1_diag + scoring.r#match(q1, q2, t_prev, tc),
                     gt1_diag + scoring.close_target_gap(q2, t_prev, tc),
                 );
                 let gq2 = up.m + scoring.open_query_gap(q1, q2, tc);
-                let gt2 = max(
+                let gt2 = min(
                     m2_prev + scoring.open_target_gap(q2, t_prev, tc),
                     gt2_prev + scoring.extend_target_gap(t_prev, tc),
                 );
@@ -195,7 +195,7 @@ impl<S: GotohScoring> Gotoh<S> {
                 t_prev = tc;
             }
 
-            // Rows 3+ cols 0-2: cells filled here, best-score tracking
+            // Rows 3+ cols 0-2: cells filled here, best-cost tracking
             // deferred to main_loop's per-row scan for row-major order.
             let mut gq0_prev = gq20;
             let mut m1_prev = m21;
@@ -209,16 +209,16 @@ impl<S: GotohScoring> Gotoh<S> {
 
                 let gq0 = gq0_prev + ext_q;
                 let m1 = gq0_prev + scoring.close_query_gap(q_prev, qi, t1);
-                let gq1 = max(
+                let gq1 = min(
                     m1_prev + scoring.open_query_gap(q_prev, qi, t1),
                     gq1_prev + ext_q,
                 );
-                let m2 = max(
+                let m2 = min(
                     m1_prev + scoring.r#match(q_prev, qi, t1, t2),
                     gq1_prev + scoring.close_query_gap(q_prev, qi, t2),
                 );
                 let gt2 = m1 + scoring.open_target_gap(qi, t1, t2);
-                let gq2 = max(
+                let gq2 = min(
                     m2_prev + scoring.open_query_gap(q_prev, qi, t2),
                     gq2_prev + ext_q,
                 );

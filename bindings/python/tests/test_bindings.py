@@ -545,10 +545,7 @@ def test_explicit_temperature_with_custom_table_warns(store, tmp_path, caplog):
     """`temperature` cannot apply to a user TSV; saying it anyway is flagged once."""
     tsv = tmp_path / "custom.tsv"
     tsv.write_text(
-        "q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\n"
-        "A\t-\tU\t-\t3.0\n"
-        "-\tA\t-\tU\t3.0\n"
-        "G\tG\tC\tC\t-3.3\n"
+        "q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\n-\t-\t-\t-\t4.1\nG\tG\tC\tC\t-3.3\n"
     )
     # pyo3-log caches the "risearch" level at first use; no test may raise it.
     with caplog.at_level(logging.WARNING, logger="risearch"):

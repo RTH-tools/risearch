@@ -1,10 +1,10 @@
 use crate::alignment::AlignColumn;
-use crate::dp::{Gotoh, GotohRowProfile, GotohScoring, MAX_TRANSITION_SCORE};
+use crate::dp::{Gotoh, GotohRowProfile, GotohScoring, MAX_TRANSITION_COST};
 use crate::dsm::{flat_idx, ScoringModel, GAP, MAX_ENERGY};
 use crate::types::{Base, Energy};
 
 // The grid must be able to add up any table entry.
-const _: () = assert!(MAX_ENERGY.0 as i64 <= MAX_TRANSITION_SCORE);
+const _: () = assert!(MAX_ENERGY.0 as i64 <= MAX_TRANSITION_COST);
 
 /// Type alias for a Gotoh engine powered by the standard scoring model.
 pub type GotohModel = Gotoh<ScoringModel>;
@@ -12,17 +12,17 @@ pub type GotohModel = Gotoh<ScoringModel>;
 impl GotohModel {
     /// [`Gotoh::extend`] over bases. Both windows start with the anchor pair.
     ///
-    /// Returns the best score and the query and target bases it adds.
+    /// Returns the lowest free energy and the query and target bases it adds.
     pub fn extend_bases<'a>(
         &mut self,
         query: impl Iterator<Item = &'a Base>,
         target: impl Iterator<Item = &'a Base>,
     ) -> (Energy, usize, usize) {
-        let (score, q_added, t_added) = self.extend(
+        let (energy, q_added, t_added) = self.extend(
             query.map(|base| base.as_u8()),
             target.map(|base| base.as_u8()),
         );
-        (Energy(score), q_added, t_added)
+        (Energy(energy), q_added, t_added)
     }
 
     /// Alignment columns of the last pass, outermost first and without the anchor.
@@ -41,7 +41,7 @@ impl GotohModel {
 /// Row-local symbol lookup into the standard flat scoring table.
 ///
 /// Constructed once per outer-loop iteration (fixed qp, qc pair). Inner-loop
-/// lanes take only target-side symbol indices and return transition scores without
+/// lanes take only target-side symbol indices and return transition costs without
 /// exposing the flat-table layout or the GAP=0 offset trick.
 ///
 ///  SAFETY: All symbol indices (`tp`, `tc`) must be in `0..SYMBOL_COUNT`.
@@ -144,42 +144,42 @@ impl GotohScoring for ScoringModel {
 
     #[inline(always)]
     fn r#match(&self, qp: u8, qc: u8, tp: u8, tc: u8) -> i32 {
-        self.score(qp, qc, tp, tc)
+        self.cell(qp, qc, tp, tc)
     }
 
     #[inline(always)]
     fn close_query_gap(&self, qp: u8, qc: u8, tc: u8) -> i32 {
-        self.score(qp, qc, GAP, tc)
+        self.cell(qp, qc, GAP, tc)
     }
 
     #[inline(always)]
     fn close_target_gap(&self, qc: u8, tp: u8, tc: u8) -> i32 {
-        self.score(GAP, qc, tp, tc)
+        self.cell(GAP, qc, tp, tc)
     }
 
     #[inline(always)]
     fn open_query_gap(&self, qp: u8, qc: u8, tc: u8) -> i32 {
-        self.score(qp, qc, tc, GAP)
+        self.cell(qp, qc, tc, GAP)
     }
 
     #[inline(always)]
     fn extend_query_gap(&self, qp: u8, qc: u8) -> i32 {
-        self.score(qp, qc, GAP, GAP)
+        self.cell(qp, qc, GAP, GAP)
     }
 
     #[inline(always)]
     fn open_target_gap(&self, qc: u8, tp: u8, tc: u8) -> i32 {
-        self.score(qc, GAP, tp, tc)
+        self.cell(qc, GAP, tp, tc)
     }
 
     #[inline(always)]
     fn extend_target_gap(&self, tp: u8, tc: u8) -> i32 {
-        self.score(GAP, GAP, tp, tc)
+        self.cell(GAP, GAP, tp, tc)
     }
 
     #[inline(always)]
     fn boundary(&self, qc: u8, tc: u8) -> i32 {
-        self.score(qc, GAP, tc, GAP)
+        self.cell(qc, GAP, tc, GAP)
     }
 }
 
@@ -193,14 +193,14 @@ mod tests {
         use AlignColumn::{Pair, QueryBulge, TargetBulge};
         use Base::{A, C, G, U};
         let rank = Base::as_usize;
-        let mut table = [[[[-100_000; 6]; 6]; 6]; 6];
+        let mut table = [[[[100_000; 6]; 6]; 6]; 6];
         table[rank(A)][0][rank(U)][0] = 0;
         table[rank(G)][0][rank(C)][0] = 0;
         // ACG over U-C, and A-G over UAC.
-        table[rank(A)][rank(C)][rank(U)][0] = 100;
-        table[rank(C)][rank(G)][0][rank(C)] = 100;
-        table[rank(A)][0][rank(U)][rank(A)] = 100;
-        table[0][rank(G)][rank(A)][rank(C)] = 100;
+        table[rank(A)][rank(C)][rank(U)][0] = -100;
+        table[rank(C)][rank(G)][0][rank(C)] = -100;
+        table[rank(A)][0][rank(U)][rank(A)] = -100;
+        table[0][rank(G)][rank(A)][rank(C)] = -100;
         let mut engine = GotohModel::new(&ScoringModel::new(&table, Energy(0), Energy(0)));
 
         engine.extend_bases([A, C, G].iter(), [U, C].iter());
@@ -210,14 +210,14 @@ mod tests {
     }
 
     // Decimal positions make every tensor coordinate distinguishable. The
-    // expected index order never goes through flat_idx or ScoringModel::score.
+    // expected index order never goes through flat_idx or ScoringModel::cell.
     fn source(a: usize, b: usize, c: usize, d: usize) -> i32 {
         (1000 * a + 100 * b + 10 * c + d) as i32
     }
 
     fn expected(a: usize, b: usize, c: usize, d: usize) -> i32 {
         let consumed = i32::from(b != 0) + i32::from(d != 0);
-        source(a, b, c, d) - 17 * consumed
+        source(a, b, c, d) + 17 * consumed
     }
 
     #[test]
@@ -262,8 +262,8 @@ mod tests {
                 for c in 0..6 {
                     for d in 0..6 {
                         let (a8, b8, c8, d8) = (a as u8, b as u8, c as u8, d as u8);
-                        assert_eq!(model.score(a8, b8, c8, d8), expected(a, b, c, d));
-                        assert_eq!(left.score(a8, b8, c8, d8), expected(b, a, d, c));
+                        assert_eq!(model.cell(a8, b8, c8, d8), expected(a, b, c, d));
+                        assert_eq!(left.cell(a8, b8, c8, d8), expected(b, a, d, c));
                         assert_eq!(model.r#match(a8, b8, c8, d8), expected(a, b, c, d));
                         assert_eq!(model.close_target_gap(b8, c8, d8), expected(0, b, c, d));
                         assert_eq!(model.open_target_gap(b8, c8, d8), expected(b, 0, c, d));
@@ -289,6 +289,5 @@ mod tests {
                 }
             }
         }
-        assert_eq!(model.binding_energy(Energy(13579)), Energy(-1234));
     }
 }

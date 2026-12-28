@@ -9,7 +9,6 @@ import random
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import override
 
 import numpy as np
 from numpy.typing import NDArray
@@ -132,25 +131,30 @@ DSM_S95 = DsmId("s95", ParamSet.HYBRID, TEMPERATURES)
 ALL_DSM_IDS = (DSM_T04, DSM_SLH04, DSM_S95)
 
 ENERGY_SCALE = 10_000
-"""kcal/mol -> integer score units, mirroring Rust `Energy::SCALE`."""
+"""kcal/mol -> integer energy units, mirroring Rust `Energy::SCALE`."""
 
 
 @dataclass
 class DsmTable:
-    """A fully described DSM: identity + temperature (°C) + data."""
+    """A fully described DSM: identity + temperature (°C) + data.
+
+    `initiation` is the cost in kcal/mol of joining two strands, once per duplex.
+    """
 
     id: str
     params: ParamSet
     temperature: float
+    initiation: float
     matrix: DsmData
 
     def save(self, output: Path) -> None:
         """Write long-form TSV matching the Rust parser's expected format."""
         path = output / self.id / Path(str(int(self.temperature))).with_suffix(".tsv")
         path.parent.mkdir(parents=True, exist_ok=True)
-        arr = np.asarray(self.matrix.reoffset(0.0))
+        arr = np.asarray(self.matrix)
         with open(path, "w") as f:
             _ = f.write("q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\n")
+            _ = f.write(f"-\t-\t-\t-\t{self.initiation:.4f}\n")
             for i, (q1, q2) in enumerate(DSM_PAIRS):
                 for j, (t1, t2) in enumerate(DSM_PAIRS):
                     val = arr[i, j]
@@ -162,11 +166,9 @@ class DsmTable:
 
     def emit_rust(self, path: Path) -> None:
         """Write a .rs file with const arrays matching Rust's DsmTable type."""
-        invalid = round(-DsmData.UNOBSERVED * ENERGY_SCALE)
 
         def energy(idx: StackIndex) -> int:
-            val = self.matrix.at(idx)
-            return invalid if val >= DsmData.UNOBSERVED else round(-val * ENERGY_SCALE)
+            return round(min(self.matrix.at(idx), DsmData.UNOBSERVED) * ENERGY_SCALE)
 
         dim = f"; {_N_BASES}]" * 4
         lines = [
@@ -175,7 +177,8 @@ class DsmTable:
             "",
             "use crate::types::Energy;",
             "",
-            f"pub(crate) const INITIATION: Energy = Energy({round(self.matrix.offset * ENERGY_SCALE)});",
+            "/// Cost of joining two strands, charged once per duplex.",
+            f"pub(crate) const INITIATION: Energy = Energy({round(self.initiation * ENERGY_SCALE)});",
             f"pub(crate) const TABLE: [[[[i32{dim} = [",
         ]
         for q1 in Base:
@@ -269,7 +272,6 @@ class DsmData(np.ndarray):
     """
 
     UNOBSERVED: float = 20.0
-    offset: float = 0.0
 
     @staticmethod
     def _idx(idx: StackIndex) -> tuple[int, int]:
@@ -287,49 +289,18 @@ class DsmData(np.ndarray):
         self[r, c] = val
 
     def __new__(  # pyrefly: ignore[missing-super-call]
-        cls, data: NDArray[np.float64], offset: float = 0.0
+        cls, data: NDArray[np.float64]
     ) -> DsmData:
-        obj = np.asarray(data, dtype=np.float64).view(cls)
-        obj.offset = offset
-        return obj
-
-    @override
-    def __array_finalize__(self, obj: object) -> None:
-        if obj is None:
-            return
-        self.offset = float(getattr(obj, "offset", 0.0))
-
-    @staticmethod
-    def _init_mask() -> NDArray[np.bool_]:
-        """Boolean mask for helix initiation pair cells (X- and -X patterns)."""
-        lead = np.array([p[0] is not Base.Gap and p[1] is Base.Gap for p in DSM_PAIRS])
-        trail = np.array([p[0] is Base.Gap and p[1] is not Base.Gap for p in DSM_PAIRS])
-        mask: NDArray[np.bool_] = np.outer(lead, lead) | np.outer(trail, trail)
-        return mask
+        return np.asarray(data, dtype=np.float64).view(cls)
 
     @staticmethod
     def _rev_perm() -> NDArray[np.intp]:
         """Permutation for cross-strand swap: maps pair (a,b) → (b,a)."""
         return np.array([DSM_PAIRS.index((p[1], p[0])) for p in DSM_PAIRS])
 
-    def auto_offset(self) -> float:
-        """Smallest offset that makes all init pair values negative relative to it."""
-        init = np.asarray(self)[self._init_mask()]
-        active = init[init < self.UNOBSERVED]
-        peak = float(active.max()) if active.size > 0 else self.UNOBSERVED
-        return peak * 2 + 1
-
-    def reoffset(self, new_offset: float) -> DsmData:
-        """Return a copy with init pairs shifted to a new offset."""
-        result = DsmData(self.copy(), self.offset)
-        mask = self._init_mask() & (np.asarray(result) < self.UNOBSERVED)
-        result[mask] += (self.offset - new_offset) / 2
-        result.offset = new_offset
-        return result
-
     def symmetrize(self) -> DsmData:
         """Average M[ij,kl] with M[lk,ji]. Only valid for homoduplex."""
         arr: NDArray[np.float64] = np.asarray(self)
         rev = self._rev_perm()
         partner: NDArray[np.float64] = arr[rev][:, rev].T
-        return DsmData((arr + partner) / 2, self.offset)
+        return DsmData((arr + partner) / 2)

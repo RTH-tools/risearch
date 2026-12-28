@@ -660,7 +660,7 @@ mod tests {
                     .map(|step| table[step[0].0][step[1].0][step[0].1][step[1].1])
                     .sum();
                 let bases = hit.query_range.len() + hit.target_range.len();
-                let expected = init - Energy(stacking) + score.penalty * bases;
+                let expected = init + Energy(stacking) + score.penalty * bases;
                 assert_eq!(hit.energy, expected, "{hit:?}");
             }
         }

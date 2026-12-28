@@ -153,8 +153,8 @@ Bases are `A C G U N`, and `-` stands for a gap.
 Energies are in kcal/mol, negative is favourable.
 
 Rows that are missing, or have a value of 20 or more, count as unobserved and score +20 kcal/mol.
-Rows of the form `X - X -` or `- X - X` are the helix initiation terms.
-The file needs at least one of them, and the initiation offset is derived from them.
+The row `- - - -` is required and holds the initiation energy: the cost of joining the two strands, added once per duplex (4.1 for RNA at 37 °C).
+Rows of the form `X - X -` and `- X - X` hold what each end of the duplex adds to that, such as the penalty for ending on an A-U pair.
 A custom table is used as-is at any temperature; setting a temperature with one prints a warning.
 
 ## Python

@@ -130,7 +130,7 @@ fn bench_many_extensions(c: &mut Criterion) {
             .collect();
 
         b.iter(|| {
-            let mut total_score = Energy::default();
+            let mut total = Energy::default();
 
             // Simulate 100 search hit extensions (10 query x 10 target combinations)
             for (q_idx, query) in queries.iter().enumerate() {
@@ -152,18 +152,18 @@ fn bench_many_extensions(c: &mut Criterion) {
                     // Left extension: the window is the 30 symbols before the anchor.
                     let q = black_box(before(query, q_start, 30)).iter();
                     let t = black_box(before(target, t_start, 30)).iter();
-                    let (score, ..) = gotoh_left.extend_bases(q, t);
-                    total_score = total_score + score;
+                    let (energy, ..) = gotoh_left.extend_bases(q, t);
+                    total = total + energy;
 
                     // Right extension: whatever remains after the anchor, up to 30.
                     let q = black_box(from(query, q_end, 30)).iter();
                     let t = black_box(from(target, t_end, 30)).iter();
-                    let (score, ..) = gotoh_right.extend_bases(q, t);
-                    total_score = total_score + score;
+                    let (energy, ..) = gotoh_right.extend_bases(q, t);
+                    total = total + energy;
                 }
             }
 
-            black_box(total_score);
+            black_box(total);
         });
     });
 

@@ -1,9 +1,9 @@
 //! DP scoring interface.
 //!
 //! The [`GotohScoring`] trait keeps Gotoh's state transitions separate from
-//! where scores come from.
+//! where costs come from. Lower is better.
 //!
-//! Two ways to read scores:
+//! Two ways to read costs:
 //!
 //! - [`GotohRowProfile`]: row-local lookup lanes
 //!   for the hot inner loop (fixed `(qp, qc)` per row, varying `(tp, tc)` per column).
@@ -11,7 +11,7 @@
 
 /// Point-lookup interface for DP scoring.
 ///
-/// Implementations must provide scores for all Gotoh 3-state transitions
+/// Implementations must provide costs for all Gotoh 3-state transitions
 /// given rank-indexed symbols.
 pub trait GotohScoring {
     /// Row profile type used by the inner loop.
@@ -20,28 +20,28 @@ pub trait GotohScoring {
     /// Build a row-local lookup for the given previous/current `q` symbols.
     fn row_profile(&self, qp: u8, qc: u8) -> Self::RowProfile;
 
-    /// M <- M transition score: continue diagonally.
+    /// M <- M transition cost: continue diagonally.
     fn r#match(&self, qp: u8, qc: u8, tp: u8, tc: u8) -> i32;
 
-    /// M <- GapQ transition score: leave the Q-only state diagonally.
+    /// M <- GapQ transition cost: leave the Q-only state diagonally.
     fn close_query_gap(&self, qp: u8, qc: u8, tc: u8) -> i32;
 
-    /// M <- GapT transition score: leave the T-only state diagonally.
+    /// M <- GapT transition cost: leave the T-only state diagonally.
     fn close_target_gap(&self, qc: u8, tp: u8, tc: u8) -> i32;
 
-    /// GapQ <- M transition score: enter the Q-only state.
+    /// GapQ <- M transition cost: enter the Q-only state.
     fn open_query_gap(&self, qp: u8, qc: u8, tc: u8) -> i32;
 
-    /// GapQ <- GapQ transition score: continue the Q-only state.
+    /// GapQ <- GapQ transition cost: continue the Q-only state.
     fn extend_query_gap(&self, qp: u8, qc: u8) -> i32;
 
-    /// GapT <- M transition score: enter the T-only state.
+    /// GapT <- M transition cost: enter the T-only state.
     fn open_target_gap(&self, qc: u8, tp: u8, tc: u8) -> i32;
 
-    /// GapT <- GapT transition score: continue the T-only state.
+    /// GapT <- GapT transition cost: continue the T-only state.
     fn extend_target_gap(&self, tp: u8, tc: u8) -> i32;
 
-    /// Boundary transition score.
+    /// Boundary transition cost.
     fn boundary(&self, qc: u8, tc: u8) -> i32;
 }
 

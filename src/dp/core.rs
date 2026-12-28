@@ -1,13 +1,13 @@
-use std::cmp::max;
+use std::cmp::min;
 
 use crate::dp::gotoh::Gotoh;
 use crate::dp::scoring::{GotohRowProfile, GotohScoring};
 
-use super::{is_valid_score, max3, BestScore, DpCell, Scratch};
+use super::{is_reachable, min3, BestCost, DpCell, Scratch};
 
 impl<S: GotohScoring> Gotoh<S> {
     #[inline(never)]
-    pub(super) fn main_loop(scoring: &S, scratch: &mut Scratch, best: &mut BestScore) {
+    pub(super) fn main_loop(scoring: &S, scratch: &mut Scratch, best: &mut BestCost) {
         let (q_ptr, t_ptr) = (scratch.q.as_ptr(), scratch.t.as_ptr());
         let (q_len, t_len) = (scratch.q.len(), scratch.t.len());
         // SAFETY: The entire block relies on these invariants:
@@ -34,11 +34,11 @@ impl<S: GotohScoring> Gotoh<S> {
                 let ext_qgap = row.ext_qgap();
 
                 // Frontier columns (j < 3) for this row, visited before the
-                // inner loop to maintain row-major best-score order.
+                // inner loop to maintain row-major best-cost order.
                 let row_base = ptr.add(curr_row_offset);
                 for j in 0..3 {
                     let m = (*row_base.add(j)).m;
-                    if is_valid_score(m) {
+                    if is_reachable(m) {
                         let tc = *t_ptr.add(j) as usize;
                         best.update_if_better(
                             m,
@@ -66,16 +66,16 @@ impl<S: GotohScoring> Gotoh<S> {
                     let tc = *tc_ptr as usize;
                     let tt = tp * S::RowProfile::SYMBOL_COUNT + tc;
 
-                    let m = max3(
+                    let m = min3(
                         diag.m + *match_ptr.add(tt),
                         diag.gap_q + *close_qgap.add(tc),
                         diag.gap_t + *close_tgap.add(tt),
                     );
-                    let gap_q = max(
+                    let gap_q = min(
                         up.m + *open_qgap.add(tc * S::RowProfile::SYMBOL_COUNT),
                         up.gap_q + ext_qgap,
                     );
-                    let gap_t = max(
+                    let gap_t = min(
                         left.m + *open_tgap.add(tt),
                         left.gap_t + *extend_tgap.add(tt),
                     );

@@ -63,7 +63,7 @@ impl<'a> ExtensionEngine<'a> {
         let query_left = &query[..query_range.start];
         let limit = self.max_extension.unwrap_or(query_left.len());
         let target_left = target.bases_until(target_range.start, limit);
-        let (left_score, q_left, t_left) = self.left.extend_bases(
+        let (left_energy, q_left, t_left) = self.left.extend_bases(
             window(query_seed.first(), query_left.iter().rev().take(limit)),
             window(target_seed.first(), target_left.iter().rev()),
         );
@@ -71,18 +71,17 @@ impl<'a> ExtensionEngine<'a> {
         let query_right = &query[query_range.end..];
         let limit = self.max_extension.unwrap_or(query_right.len());
         let target_right = target.bases_from(target_range.end, limit);
-        let (right_score, q_right, t_right) = self.right.extend_bases(
+        let (right_energy, q_right, t_right) = self.right.extend_bases(
             window(query_seed.last(), query_right.iter().take(limit)),
             window(target_seed.last(), target_right.iter()),
         );
 
-        let seed_score = self.scoring.ungapped_duplex_score(query_seed, target_seed);
-        let score = seed_score + left_score + right_score;
+        let seed_energy = self.scoring.ungapped_duplex_energy(query_seed, target_seed);
 
         SeedExtension {
             query_range: query_range.start - q_left..query_range.end + q_right,
             target_range: target_range.start - t_left..target_range.end + t_right,
-            energy: self.scoring.binding_energy(score),
+            energy: seed_energy + left_energy + right_energy,
         }
     }
 
@@ -118,8 +117,8 @@ mod tests {
     const QUERY: &str = "ACAGU-AC";
     const TARGET: &str = "UG-CAGUG";
 
-    /// Scores each step along the duplex 100, a left end 11 and a right end 17,
-    /// and rules out everything else.
+    /// Each step along the duplex gains 100, a left end 11 and a right end 17;
+    /// everything else is ruled out.
     fn model() -> ScoringModel {
         let rank = |letter| Base::from_ascii(letter).map_or(0, Base::as_usize);
         let columns: Vec<_> = QUERY
@@ -128,15 +127,15 @@ mod tests {
             .zip(TARGET.bytes().map(rank))
             .collect();
 
-        let mut table = [[[[-100_000; 6]; 6]; 6]; 6];
+        let mut table = [[[[100_000; 6]; 6]; 6]; 6];
         for step in columns.windows(2) {
             let ((q1, t1), (q2, t2)) = (step[0], step[1]);
-            table[q1][q2][t1][t2] = 100;
+            table[q1][q2][t1][t2] = -100;
         }
         for (q, t) in columns {
             if q != 0 && t != 0 {
-                table[0][q][0][t] = 11;
-                table[q][0][t][0] = 17;
+                table[0][q][0][t] = -11;
+                table[q][0][t][0] = -17;
             }
         }
         ScoringModel::new(&table, Energy(1000), Energy(0))

@@ -165,6 +165,11 @@ def _init_worker(dsm_id: DsmId, temperature: float) -> None:
             RNA.params_load_RNA_Turner2004()
 
 
+def _initiation(temperature: float) -> float:
+    """Cost in kcal/mol of joining two strands under the loaded parameters."""
+    return RNA.param(RNA.md(temperature=temperature)).DuplexInit / 100
+
+
 _FC = Base.from_char
 
 
@@ -219,20 +224,24 @@ def score_duplex(pair: Duplex) -> Duplex:
 
 def generate_corpus(
     dsm_id: DsmId, temperature: float, workers: int | None = None
-) -> list[Duplex]:
-    """Generate and score a corpus at `temperature` in degrees Celsius."""
+) -> tuple[float, list[Duplex]]:
+    """Generate and score a corpus at `temperature` in degrees Celsius.
+
+    Returns the initiation cost that every energy includes, then the corpus.
+    """
     random.seed(SEED)
     logger.info("generating corpus for {} at {}°C", dsm_id.id, temperature)
     scored: list[Duplex] = []
     with Pool(
         workers, initializer=_init_worker, initargs=(dsm_id, temperature)
     ) as pool:
+        initiation = pool.apply(_initiation, (temperature,))
         for strategy in STRATEGIES:
             pairs = generate_duplex_pairs(strategy, temperature)
             scored.extend(pool.map(score_duplex, pairs))
             logger.debug("{}: {} pairs scored", strategy.name, len(pairs))
-    logger.info("corpus: {} duplexes", len(scored))
-    return scored
+    logger.info("corpus: {} duplexes, initiation {}", len(scored), initiation)
+    return initiation, scored
 
 
 def _class_stacks(
@@ -272,10 +281,17 @@ def _regress(
     return {keys[j]: round(float(regr.coef_[i]), 4) for i, j in enumerate(strong)}
 
 
-def fit(scored: list[Duplex], *, strand_symmetric: bool) -> dict[StackIndex, float]:
-    """Linear regression: energy ~ symmetry-class stack counts, no intercept."""
+def fit(
+    scored: list[Duplex], initiation: float, *, strand_symmetric: bool
+) -> dict[StackIndex, float]:
+    """Linear regression: energy - initiation ~ symmetry-class counts, no intercept.
+
+    Every duplex has two ends, so the fit cannot tell initiation from end costs.
+    """
     active = [
-        (d.energy, d.stacks) for d in scored if d.energy is not None and d.energy < 0
+        (d.energy - initiation, d.stacks)
+        for d in scored
+        if d.energy is not None and d.energy < 0
     ]
     energies = [e for e, _ in active]
 
@@ -313,22 +329,16 @@ def build_matrix(coefs: dict[StackIndex, float], *, strand_symmetric: bool) -> D
     return dsm
 
 
-def postprocess(raw: DsmData, dsm_id: DsmId) -> DsmData:
-    """Symmetrize equal-chemistry strands, then adjust the initiation offset."""
-    mat = raw.symmetrize() if dsm_id.params.strand_symmetric else raw
-    return mat.reoffset(mat.auto_offset())
-
-
 def build_table(
     dsm_id: DsmId, temperature: float, workers: int | None = None
 ) -> DsmTable:
-    """Full pipeline: generate corpus → fit → build matrix → postprocess → DsmTable."""
+    """Full pipeline: generate corpus → fit → build matrix → symmetrize → DsmTable."""
     strand_sym = dsm_id.params.strand_symmetric
-    corpus = generate_corpus(dsm_id, temperature, workers)
-    coefs = fit(corpus, strand_symmetric=strand_sym)
+    initiation, corpus = generate_corpus(dsm_id, temperature, workers)
+    coefs = fit(corpus, initiation, strand_symmetric=strand_sym)
     raw = build_matrix(coefs, strand_symmetric=strand_sym)
-    dsm = postprocess(raw, dsm_id)
-    return DsmTable(dsm_id.id, dsm_id.params, temperature, dsm)
+    dsm = raw.symmetrize() if strand_sym else raw
+    return DsmTable(dsm_id.id, dsm_id.params, temperature, initiation, dsm)
 
 
 def run_pipeline(

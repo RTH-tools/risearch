@@ -1,6 +1,6 @@
 //! Gotoh 3-state DP recurrence.
 //!
-//! DP engine for extension in one direction. Every transition score comes
+//! DP engine for extension in one direction. Every transition cost comes
 //! from [`GotohScoring`]. The three states differ only in what they consume:
 //! - `M`: consume one symbol from `q` and `t`
 //! - `GapQ`: consume one symbol from `q`
@@ -17,7 +17,7 @@
 use crate::dp::scoring::GotohScoring;
 use log::trace;
 
-use super::{is_valid_score, BestScore, Scratch, MAX_EXT, NEG_INF};
+use super::{is_reachable, BestCost, Scratch, INF, MAX_EXT};
 
 /// The state a traceback is in.
 #[derive(Clone, Copy, Debug)]
@@ -28,15 +28,15 @@ enum State {
 }
 
 #[inline(always)]
-fn is_transition(val: i32, pred: i32, score: i32) -> bool {
-    is_valid_score(pred) && val == pred + score
+fn is_transition(val: i32, pred: i32, cost: i32) -> bool {
+    is_reachable(pred) && val == pred + cost
 }
 
-/// The first state in `from` whose score and transition add up to `val`.
+/// The first state in `from` whose cost and transition add up to `val`.
 #[inline(always)]
 fn predecessor<const N: usize>(val: i32, from: [(State, i32, i32); N]) -> Option<State> {
     from.into_iter()
-        .find(|&(_, pred, score)| is_transition(val, pred, score))
+        .find(|&(_, pred, cost)| is_transition(val, pred, cost))
         .map(|(state, ..)| state)
 }
 
@@ -47,7 +47,7 @@ fn predecessor<const N: usize>(val: i32, from: [(State, i32, i32); N]) -> Option
 pub struct Gotoh<S: GotohScoring> {
     pub(super) scoring: S,
     pub(super) scratch: Scratch,
-    best: BestScore,
+    best: BestCost,
     columns: Vec<(Option<u8>, Option<u8>)>,
 }
 
@@ -63,7 +63,7 @@ impl<S: GotohScoring> Gotoh<S> {
         Self {
             scoring: scoring.clone(),
             scratch: Scratch::default(),
-            best: BestScore::new(0),
+            best: BestCost::new(0),
             columns: Vec::new(),
         }
     }
@@ -72,9 +72,9 @@ impl<S: GotohScoring> Gotoh<S> {
     ///
     /// `q` and `t` yield rank-indexed symbols in DP order: position 0 is the
     /// anchor column at the seed boundary. Neither may go more than `MAX_EXT`
-    /// past it: the NEG_INF drift proof is only valid within that bound.
+    /// past it: the INF drift proof is only valid within that bound.
     ///
-    /// Returns the best score and how far past the anchor it reaches in `q` and
+    /// Returns the lowest cost and how far past the anchor it reaches in `q` and
     /// in `t`.
     #[cfg_attr(feature = "prof", inline(never))]
     pub(crate) fn extend(
@@ -92,33 +92,33 @@ impl<S: GotohScoring> Gotoh<S> {
             "DP window exceeds MAX_EXT: {q_len}x{t_len}"
         );
 
-        // A window of one scores only its anchor; an empty one has no anchor.
+        // A window of one pays only for its anchor; an empty one has no anchor.
         // Checking this first also covers the raw reads below.
         self.best = if q_len <= 1 || t_len <= 1 {
             match (scratch.q.first(), scratch.t.first()) {
-                (Some(&q0), Some(&t0)) => BestScore::new(scoring.boundary(q0, t0)),
-                _ => BestScore::new(NEG_INF),
+                (Some(&q0), Some(&t0)) => BestCost::new(scoring.boundary(q0, t0)),
+                _ => BestCost::new(INF),
             }
         } else {
             // SAFETY: both windows hold at least 2 symbols per the check above.
             let q0 = unsafe { *scratch.q.as_ptr() };
             let t0 = unsafe { *scratch.t.as_ptr() };
-            let mut best = BestScore::new(scoring.boundary(q0, t0));
+            let mut best = BestCost::new(scoring.boundary(q0, t0));
 
             if Self::init_frontier(scoring, scratch, &mut best) {
                 Self::main_loop(scoring, scratch, &mut best);
             }
 
             trace!(
-                "dp result: score={} q_idx={} t_idx={}",
-                best.score,
+                "dp result: cost={} q_idx={} t_idx={}",
+                best.cost,
                 best.q_idx,
                 best.t_idx,
             );
 
             best
         };
-        (self.best.score, self.best.q_idx, self.best.t_idx)
+        (self.best.cost, self.best.q_idx, self.best.t_idx)
     }
 
     /// Walk the grid of the last pass backward from its best cell and return what
@@ -191,21 +191,21 @@ mod tests {
     // The DP is compared with a slow reference in `reference_tests.rs`.
 
     use super::is_transition;
-    use crate::dp::NEG_INF;
+    use crate::dp::INF;
 
-    /// An unreachable predecessor (NEG_INF) must be rejected even when the sum
-    /// matches by chance. Otherwise traceback could step into the NEG_INF
+    /// An unreachable predecessor (INF) must be rejected even when the sum
+    /// matches by chance. Otherwise traceback could step into the INF
     /// region.
     ///
     /// Guards against `&&` turning into `||`, found by cargo-mutants.
     #[test]
     fn is_transition_rejects_invalid_pred_with_coincidental_arithmetic() {
-        let score = 100;
-        let val = NEG_INF + score;
-        // pred is NEG_INF; val equals pred + score by chance.
+        let cost = 100;
+        let val = INF + cost;
+        // pred is INF; val equals pred + cost by chance.
         // `&&` gives false, `||` would give true.
         assert!(
-            !is_transition(val, NEG_INF, score),
+            !is_transition(val, INF, cost),
             "is_transition must reject invalid predecessor regardless of arithmetic"
         );
     }
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn is_transition_rejects_invalid_pred_with_mismatched_arithmetic() {
         // neither holds -> false
-        assert!(!is_transition(0, NEG_INF, 100));
+        assert!(!is_transition(0, INF, 100));
     }
 
     /// Shapes for Miri: early returns, both tiny frontiers, the 3x3 corner, the

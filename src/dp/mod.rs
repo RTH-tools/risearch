@@ -1,8 +1,8 @@
 //! Gotoh 3-state DP over ranked symbol streams.
 //!
-//! A window arrives as dense `u8` ranks in DP order, every transition score
-//! comes from a [`GotohScoring`] implementation, and results are plain `i32`.
-//! What symbols mean is up to the caller.
+//! A window arrives as dense `u8` ranks in DP order, every transition cost
+//! comes from a [`GotohScoring`] implementation, and the lowest total wins.
+//! What symbols and costs mean is up to the caller.
 
 mod core;
 mod gotoh;
@@ -13,87 +13,87 @@ mod scoring;
 
 pub(crate) use gotoh::Gotoh;
 pub(crate) use scoring::{GotohRowProfile, GotohScoring};
-use std::cmp::max;
+use std::cmp::min;
 
 /// Most symbols past the anchor, per side, that [`Gotoh::extend`] accepts.
 ///
-/// The NEG_INF drift proof below is only valid within this bound.
+/// The INF drift proof below is only valid within this bound.
 const MAX_EXT: usize = 256;
 
-/// Negative infinity for the (max, +) semiring over DP scores.
+/// Infinity for the (min, +) semiring over DP costs.
 ///
 /// Must satisfy two invariants (enforced by compile-time assert below):
-/// 1. Invalid scores can never drift into valid range through accumulated adds
-/// 2. No i32 underflow from accumulated negative scores
-const NEG_INF: i32 = -1_500_000_000;
+/// 1. Unreachable costs can never drift into valid range through accumulated adds
+/// 2. No i32 overflow from accumulated positive costs
+const INF: i32 = 1_500_000_000;
 
 #[inline(always)]
-fn is_valid_score(score: i32) -> bool {
-    score > NEG_INF
+fn is_reachable(cost: i32) -> bool {
+    cost < INF
 }
 
-/// Conservative upper bound on |score| from a single scoring transition.
+/// Conservative upper bound on |cost| of a single transition.
 /// This is a DP arithmetic bound; implementations of [`GotohScoring`] must keep
-/// individual transition scores within it to prevent overflow during DP
+/// individual transition costs within it to prevent overflow during DP
 /// accumulation.
-pub(crate) const MAX_TRANSITION_SCORE: i64 = 1_200_000;
+pub(crate) const MAX_TRANSITION_COST: i64 = 1_200_000;
 
-// Compile-time proof that NEG_INF arithmetic is safe for MAX_EXT.
+// Compile-time proof that INF arithmetic is safe for MAX_EXT.
 const _: () = {
     // Longest path: MAX_EXT steps on each side, then the boundary
-    let max_drift = (2 * MAX_EXT as i64 + 1) * MAX_TRANSITION_SCORE;
-    let neg_inf_abs = -(NEG_INF as i64);
+    let max_drift = (2 * MAX_EXT as i64 + 1) * MAX_TRANSITION_COST;
+    let inf = INF as i64;
 
-    // Invalid scores must stay below valid range after max positive drift
+    // Unreachable costs must stay above valid range after max negative drift
     assert!(
-        neg_inf_abs > 2 * max_drift,
-        "NEG_INF too close to zero: invalid scores could enter valid range"
+        inf > 2 * max_drift,
+        "INF too close to zero: unreachable costs could enter valid range"
     );
-    // NEG_INF minus max negative drift must not underflow i32
+    // INF plus max positive drift must not overflow i32
     assert!(
-        neg_inf_abs + max_drift < (i32::MAX as i64 + 1),
-        "NEG_INF too close to i32::MIN: arithmetic could overflow"
+        inf + max_drift <= i32::MAX as i64,
+        "INF too close to i32::MAX: arithmetic could overflow"
     );
 };
 
-/// Tracks the best scoring position found during DP extension.
+/// Tracks the cheapest position found during DP extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BestScore {
-    score: i32,
+struct BestCost {
+    cost: i32,
     /// Query-side offset of the best cell, in DP order from the anchor column.
     q_idx: usize,
     /// Target-side offset of the best cell, in DP order from the anchor column.
     t_idx: usize,
 }
 
-impl BestScore {
-    fn new(score: i32) -> Self {
+impl BestCost {
+    fn new(cost: i32) -> Self {
         Self {
-            score,
+            cost,
             q_idx: 0,
             t_idx: 0,
         }
     }
 
-    /// Update if `val + term` exceeds current best.
+    /// Update if `val + term` is below current best.
     #[inline(always)]
     fn update_if_better(&mut self, val: i32, term: i32, q_idx: usize, t_idx: usize) {
         let curr = val + term;
-        if curr > self.score {
-            self.score = curr;
+        if curr < self.cost {
+            self.cost = curr;
             self.q_idx = q_idx;
             self.t_idx = t_idx;
         }
     }
 }
 
-/// Maximum of three values.
+/// Minimum of three values.
 #[inline(always)]
-fn max3(a: i32, b: i32, c: i32) -> i32 {
-    max(max(a, b), c)
+fn min3(a: i32, b: i32, c: i32) -> i32 {
+    min(min(a, b), c)
 }
 
-/// Single DP cell: all three state scores packed together.
+/// Single DP cell: all three state costs packed together.
 ///
 /// `repr(C)` guarantees field order and no padding (3 x i32 = 12 bytes).
 /// The DP reads several states of one (i,j) together, so they sit side by
@@ -108,9 +108,9 @@ struct DpCell {
 
 impl DpCell {
     const EMPTY: Self = Self {
-        m: NEG_INF,
-        gap_q: NEG_INF,
-        gap_t: NEG_INF,
+        m: INF,
+        gap_q: INF,
+        gap_t: INF,
     };
 }
 
@@ -185,57 +185,57 @@ impl Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::BestScore;
+    use super::BestCost;
 
     /// Only a strictly better cell may move the endpoint. Cells are visited in
     /// DP order, so accepting ties would move it to the last equal cell.
     #[test]
-    fn best_score_keeps_the_first_endpoint_of_an_equal_score() {
-        let mut best = BestScore::new(0);
-        best.update_if_better(5, 5, 1, 1);
-        best.update_if_better(4, 6, 2, 2);
+    fn best_cost_keeps_the_first_endpoint_of_an_equal_cost() {
+        let mut best = BestCost::new(0);
+        best.update_if_better(-5, -5, 1, 1);
+        best.update_if_better(-4, -6, 2, 2);
 
-        assert_eq!(best.score, 10);
+        assert_eq!(best.cost, -10);
         assert_eq!((best.q_idx, best.t_idx), (1, 1));
     }
 }
 
 #[cfg(kani)]
 mod kani_proofs {
-    use super::{BestScore, MAX_EXT, MAX_TRANSITION_SCORE};
+    use super::{BestCost, MAX_EXT, MAX_TRANSITION_COST};
 
-    /// `BestScore` adds one bounded DP value to one bounded transition.  The
+    /// `BestCost` adds one bounded DP value to one bounded transition.  The
     /// bounds are the production DP contract: at most two `MAX_EXT`-sized axes
-    /// contribute a transition at `MAX_TRANSITION_SCORE` per step.
+    /// contribute a transition at `MAX_TRANSITION_COST` per step.
     #[kani::proof]
-    fn best_score_update_is_safe_and_selects_only_strict_improvements() {
-        const MAX_PATH_SCORE: i32 = (2 * MAX_EXT as i64 * MAX_TRANSITION_SCORE) as i32;
-        const MAX_TRANSITION: i32 = MAX_TRANSITION_SCORE as i32;
+    fn best_cost_update_is_safe_and_selects_only_strict_improvements() {
+        const MAX_PATH_COST: i32 = (2 * MAX_EXT as i64 * MAX_TRANSITION_COST) as i32;
+        const MAX_TRANSITION: i32 = MAX_TRANSITION_COST as i32;
 
         let initial: i32 = kani::any();
         let value: i32 = kani::any();
         let term: i32 = kani::any();
         let q_idx: usize = kani::any();
         let t_idx: usize = kani::any();
-        kani::assume(value >= -MAX_PATH_SCORE);
-        kani::assume(value <= MAX_PATH_SCORE);
+        kani::assume(value >= -MAX_PATH_COST);
+        kani::assume(value <= MAX_PATH_COST);
         kani::assume(term >= -MAX_TRANSITION);
         kani::assume(term <= MAX_TRANSITION);
 
-        let mut best = BestScore {
-            score: initial,
+        let mut best = BestCost {
+            cost: initial,
             q_idx: 0,
             t_idx: 0,
         };
         let candidate = value + term;
         best.update_if_better(value, term, q_idx, t_idx);
 
-        if candidate > initial {
-            assert_eq!(best.score, candidate);
+        if candidate < initial {
+            assert_eq!(best.cost, candidate);
             assert_eq!(best.q_idx, q_idx);
             assert_eq!(best.t_idx, t_idx);
         } else {
-            assert_eq!(best.score, initial);
+            assert_eq!(best.cost, initial);
             assert_eq!(best.q_idx, 0);
             assert_eq!(best.t_idx, 0);
         }

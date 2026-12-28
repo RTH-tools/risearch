@@ -18,9 +18,13 @@ Three parameter sets, five temperatures each (0, 25, 37, 42, 50 °C):
 1. **Generate** random query/target duplex pairs (600K total per temperature)
 2. **Fold** each pair with ViennaRNA `duplexfold` using the appropriate energy parameters
 3. **Count** dinucleotide stacks from the folded structure
-4. **Regress** ΔG ~ stack counts via OLS on symmetry-class features
+4. **Regress** ΔG minus initiation ~ stack counts via OLS on symmetry-class features
 5. **Fill** the 36×36 matrix from regression coefficients
-6. **Postprocess**: symmetrize homoduplex matrices, compute initiation offset
+6. **Symmetrize** homoduplex matrices
+
+Initiation is the cost of joining two strands, charged once per duplex, and is stored next to each table.
+It is taken from ViennaRNA (`DuplexInit`) and subtracted before the regression, because every duplex has exactly two ends and the fit cannot tell the two costs apart.
+The end cells therefore hold only what a terminal pair adds.
 
 ## Setup
 

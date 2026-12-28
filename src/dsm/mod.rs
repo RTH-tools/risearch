@@ -2,7 +2,7 @@
 //!
 //! Tables encode nearest-neighbor thermodynamic parameters for RNA/RNA, DNA/DNA and RNA/DNA
 //! duplexes.
-//! Canonical table values are stored in kcal/mol and converted to score units on load.
+//! Table values are free energies in the integer units of [`Energy`].
 //!
 //! Indices: `[q1][q2][t1][t2]` = stacking energy for:
 //! ```text
@@ -10,6 +10,13 @@
 //!             |    |
 //! Target: 3'─ t1 ─ t2 ─ 5'
 //! ```
+//!
+//! # Initiation
+//!
+//! Joining two strands costs energy once per duplex, however long it is and
+//! whatever its ends are: 4.09 kcal/mol for RNA at 37 °C in Turner 2004. Each
+//! table comes with this value. The end cells, `X-/X-` and `-X/-X`, hold only
+//! what an end adds to it, such as the penalty for ending on an A-U pair.
 
 use std::path::Path;
 
@@ -101,6 +108,8 @@ impl DsmRegistry {
 
     /// Load a bundled table, interpolating between bracket temperatures if needed,
     /// or parse the user TSV at `id`, which is used as-is whatever `temperature` is.
+    ///
+    /// Returns the initiation energy and the table.
     pub(crate) fn load(id: &DsmId, temperature: i32) -> Result<(Energy, DsmTable)> {
         match id.0.as_str() {
             "s95-rna-dna" => Self::load_canonical("s95", temperature),
@@ -141,9 +150,9 @@ impl DsmRegistry {
 }
 
 fn interpolate_tables(
-    offset_1: Energy,
+    init_1: Energy,
     table_1: &DsmTable,
-    offset_2: Energy,
+    init_2: Energy,
     table_2: &DsmTable,
     temps: [f64; 3],
 ) -> (Energy, DsmTable) {
@@ -151,7 +160,7 @@ fn interpolate_tables(
     for_each_cell(|q1, q2, t1, t2| {
         table[q1][q2][t1][t2] = lerp(table_1[q1][q2][t1][t2], table_2[q1][q2][t1][t2], temps);
     });
-    (Energy(lerp(offset_1.0, offset_2.0, temps)), table)
+    (Energy(lerp(init_1.0, init_2.0, temps)), table)
 }
 
 /// Swap query and target strands: `out[q1][q2][t1][t2] = table[t2][t1][q2][q1]`.
@@ -186,10 +195,10 @@ mod tests {
     fn score_returns_nonzero_for_valid_pairs() {
         let (init, source) = DsmRegistry::load(&DsmId::from("t04"), 37).unwrap();
         let model = ScoringModel::new(&source, init, Energy::from_kcal(0.0));
-        let score = model.score_bases(Base::A, Base::C, Base::U, Base::G);
-        let gap_score = model.score(GAP, Base::A.as_u8(), GAP, Base::U.as_u8());
+        let stack = model.stack(Base::A, Base::C, Base::U, Base::G);
+        let gap = model.cell(GAP, Base::A.as_u8(), GAP, Base::U.as_u8());
         assert!(
-            gap_score != 0 || score != 0,
+            gap != 0 || stack != Energy(0),
             "At least one transition query should be non-zero"
         );
     }
@@ -198,40 +207,41 @@ mod tests {
     fn gg_cc_stack_is_strongest() {
         let (init, source) = DsmRegistry::load(&DsmId::from("t04"), 37).unwrap();
         let model = ScoringModel::new(&source, init, Energy::from_kcal(0.0));
-        let actual = model.score_bases(Base::G, Base::G, Base::C, Base::C);
-        assert_eq!(actual, 33016);
+        let actual = model.stack(Base::G, Base::G, Base::C, Base::C);
+        assert_eq!(actual, Energy(-33016));
     }
 
     #[test]
     fn bundled_models_have_explicit_stack_and_initiation_energies() {
-        // Values read from the generated tables/*.rs, in integer score units.
+        // Values read from the generated tables/*.rs, as free energies.
         // An AC/UG stack is asymmetric in the mixed-strand model.
         for (name, init, ac_ug, gg_cc) in [
-            ("t04", 61352, 21796, 33016),
-            ("slh04", 20516, 13853, 18006),
-            ("s95-rna-dna", 40464, 20478, 29009),
+            ("t04", 41000, -21796, -33016),
+            ("slh04", 10000, -13853, -18006),
+            ("s95-rna-dna", 25500, -20478, -29009),
         ] {
             let (actual_init, table) = DsmRegistry::load(&DsmId::from(name), 37).unwrap();
             assert_eq!(actual_init, Energy(init), "{name}");
             assert_eq!(table[1][2][5][3], ac_ug, "{name}");
             assert_eq!(table[3][3][2][2], gg_cc, "{name}");
-            assert_eq!(table[0][0][0][0], -200000, "omitted transition in {name}");
+            assert_eq!(table[0][0][0][0], 200000, "omitted transition in {name}");
         }
         let (init, reversed) = DsmRegistry::load(&DsmId::from("s95-dna-rna"), 37).unwrap();
-        assert_eq!(init, Energy(40464));
+        assert_eq!(init, Energy(25500));
         // AC/UG (RNA/DNA) becomes GU/CA (DNA/RNA), not a plain transpose.
-        assert_eq!(reversed[3][5][2][1], 20478);
+        assert_eq!(reversed[3][5][2][1], -20478);
     }
 
     #[test]
-    fn temperature_interpolation_uses_bracketing_integer_scores() {
+    fn temperature_interpolation_uses_bracketing_integer_energies() {
         let (init, table) = DsmRegistry::load(&DsmId::from("t04"), 31).unwrap();
-        // Midpoint of 25C and 37C: initiation (63906 + 61352)/2;
-        // AC/UG stack (25372 + 21796)/2; GG/CC (36919 + 33016)/2.
-        assert_eq!(init, Energy(62629));
-        assert_eq!(table[1][2][5][3], 23584);
-        assert_eq!(table[3][3][2][2], 34968);
-        assert_eq!(table[1][0][5][0], 5000);
+        // Midpoint of 25C and 37C: initiation (40800 + 41000)/2;
+        // AC/UG stack -(25372 + 21796)/2; GG/CC -(36919 + 33016)/2;
+        // A-U end (6553 + 5176)/2.
+        assert_eq!(init, Energy(40900));
+        assert_eq!(table[1][2][5][3], -23584);
+        assert_eq!(table[3][3][2][2], -34968);
+        assert_eq!(table[1][0][5][0], 5865);
         assert!(DsmRegistry::load(&DsmId::from("missing"), 37).is_err());
         assert!(DsmRegistry::load(&DsmId::from("t04"), 51).is_err());
     }
@@ -248,8 +258,8 @@ mod tests {
     fn energy_conversion_roundtrips() {
         let (init, source) = DsmRegistry::load(&DsmId::from("t04"), 37).unwrap();
         let model = ScoringModel::new(&source, init, Energy::from_kcal(0.0));
-        let energy = model.binding_energy(Energy(33016));
-        assert!((energy.to_kcal() - 2.8336).abs() < 0.001);
+        let energy = model.ungapped_duplex_energy(&[Base::G; 2], &[Base::C; 2]);
+        assert!((energy.to_kcal() - 0.7984).abs() < 0.001);
     }
 
     #[test]
@@ -262,8 +272,8 @@ mod tests {
                 for t1 in 0u8..6 {
                     for t2 in 0u8..6 {
                         assert_eq!(
-                            left.score(q1, q2, t1, t2),
-                            right.score(q2, q1, t2, t1),
+                            left.cell(q1, q2, t1, t2),
+                            right.cell(q2, q1, t2, t1),
                             "transpose mismatch at ({},{},{},{})",
                             q1,
                             q2,
@@ -282,14 +292,13 @@ mod tests {
         let path = dir.path().join("custom.tsv");
         fs_err::write(
             &path,
-            "q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\nA\t-\tU\t-\t3.0\nA\tC\tU\tG\t-2.1805\n",
+            "q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\n-\t-\t-\t-\t4.1\nA\tC\tU\tG\t-2.1805\n",
         )
         .unwrap();
         let id = DsmRegistry::parse_id(path.to_str().unwrap()).unwrap();
         let (init, table) = DsmRegistry::load(&id, 37).unwrap();
-        assert_eq!(init, Energy(70000));
-        assert_eq!(table[1][2][5][3], 21805);
-        assert_eq!(table[1][0][5][0], 5000);
+        assert_eq!(init, Energy(41000));
+        assert_eq!(table[1][2][5][3], -21805);
         assert!(DsmRegistry::parse_id("no-such-model").is_err());
         assert!(DsmRegistry::load(&DsmId::from("/no/such/file.tsv"), 37).is_err());
     }
@@ -312,10 +321,10 @@ mod tests {
     #[test]
     fn bundled_model_tables_are_bitwise_stable() {
         for (name, expected) in [
-            ("t04", 0x8FBA_58A6_D7DB_E203_u64),
-            ("slh04", 0xE913_0DFA_2E56_1AAE),
-            ("s95-rna-dna", 0xD2D5_D3BA_1B6C_4210),
-            ("s95-dna-rna", 0x1C1C_88FA_64AA_7D00),
+            ("t04", 0xAE51_AFDF_14D8_967D_u64),
+            ("slh04", 0x5CFE_222A_57FE_E4FE),
+            ("s95-rna-dna", 0x56AD_D4A0_752E_C63C),
+            ("s95-dna-rna", 0x0D67_1F60_2BF0_8B4C),
         ] {
             let (_, table) = DsmRegistry::load(&DsmId::from(name), 37).unwrap();
             assert_eq!(

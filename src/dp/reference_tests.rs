@@ -1,9 +1,9 @@
-//! Independent checks of anchored alignment scores and traceback consumption.
+//! Independent checks of anchored alignment costs and traceback consumption.
 //!
-//! The production DP is written for speed. Scores come from a row profile of raw
+//! The production DP is written for speed. Costs come from a row profile of raw
 //! pointers, the matrix is split into a hand-written frontier and a pointer-walking
 //! interior, the grid is reused without clearing, and unreachable cells carry a
-//! numeric `NEG_INF` rather than an option. A wrong index, a stale cell or a
+//! numeric `INF` rather than an option. A wrong index, a stale cell or a
 //! sentinel that drifted into valid range all yield numbers that still look
 //! reasonable, so the output has to be checked against something else.
 //!
@@ -14,14 +14,14 @@
 //! arithmetic, or sentinels. The only shared input is the raw `DsmTable` tensor.
 //!
 //! Inputs are canonical ranks, matching the DP boundary. A result tuple is
-//! `(score_including_terminal, query_offset, target_offset)`: offsets are zero-based
+//! `(cost_including_terminal, query_offset, target_offset)`: offsets are zero-based
 //! from the paired anchor, so they also count consumed bases beyond that anchor.
 //! Ranks 1 to 5 are the `Base` codes A, C, G, N, U, and 0 is a gap. Rank 0
 //! never occurs in an input window, only as a tensor coordinate naming the gapped
-//! side of a column. Scores are raw tensor units, with no energy conversion.
+//! side of a column. Costs are raw tensor units, with no energy conversion.
 //!
 //! Each sequence pair checks three things: every grid cell production leaves
-//! behind, state by state; the reported best score and the endpoint it names; and
+//! behind, state by state; the reported lowest cost and the endpoint it names; and
 //! the trace, compared directly against the reference. Tie-breaking matches
 //! production exactly: predecessor priority PAIRED -> QUERY_ONLY -> TARGET_ONLY,
 //! and first-seen optimal endpoint in row-major order.
@@ -37,23 +37,24 @@ const PAIRED: usize = 0;
 const QUERY_ONLY: usize = 1;
 const TARGET_ONLY: usize = 2;
 
-/// Transition score between two `(query_rank, target_rank)` columns.
+/// Transition cost between two `(query_rank, target_rank)` columns.
 /// Rank 0 is a gap; `(0, 0)` as `next` gives the terminal `table[q][0][t][0]`.
-fn score_column_transition(
-    table: &DsmTable,
-    previous: (usize, usize),
-    next: (usize, usize),
-) -> i64 {
+fn column_transition_cost(table: &DsmTable, previous: (usize, usize), next: (usize, usize)) -> i64 {
     let (previous_query, previous_target) = previous;
     let (next_query, next_target) = next;
     i64::from(table[previous_query][next_query][previous_target][next_target])
 }
 
-/// Add a transition score to a reachable predecessor; `None` stays `None`.
-/// Production uses a `NEG_INF` sentinel instead; a disagreement here catches
+/// Add a transition cost to a reachable predecessor; `None` stays `None`.
+/// Production uses an `INF` sentinel instead; a disagreement here catches
 /// sentinel drift.
-fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64> {
-    predecessor.map(|score| score + i64::from(transition))
+fn add_transition_cost(predecessor: Option<i64>, transition: i32) -> Option<i64> {
+    predecessor.map(|cost| cost + i64::from(transition))
+}
+
+/// Whether `candidate` is reachable and strictly below what the cell holds.
+fn improves(candidate: Option<i64>, current: Option<i64>) -> bool {
+    candidate.is_some_and(|cost| current.is_none_or(|current| cost < current))
 }
 
 /// Naive, anchored Gotoh alignment over the raw transition tensor.
@@ -65,7 +66,7 @@ fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64
 /// - `TARGET_ONLY`: consume target; arrive from the left, opening or extending a gap.
 ///
 /// `(i, j)` names the last consumed position on each input, not prefix lengths.
-/// The inputs include an already paired anchor at `(0, 0)`, whose score is zero.
+/// The inputs include an already paired anchor at `(0, 0)`, whose cost is zero.
 /// A gap keeps the other input's position fixed. Opposite gap states cannot
 /// follow each other directly: a paired column must separate them.
 ///
@@ -75,7 +76,7 @@ fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64
 /// it uses neither the production scoring adapter nor production DP helpers.
 ///
 /// Every cell starts unreachable. There is no local-alignment reset to zero:
-/// even a negative-scoring path must remain connected to the anchor. Empty
+/// even a path that only costs must remain connected to the anchor. Empty
 /// inputs have no anchor. At the top/left edges, the missing predecessors
 /// leave states unreachable; there is no separate frontier implementation.
 /// Production hand-codes rows 0-2 and columns 0-2, with another path for windows
@@ -83,21 +84,21 @@ fn add_transition_score(predecessor: Option<i64>, transition: i32) -> Option<i64
 /// cells come out of the same two `if` guards as every other cell.
 ///
 /// Predecessor pointers are recorded during the forward pass. Traceback is a
-/// pointer chase from the best endpoint: no score recomputation, no transition
+/// pointer chase from the best endpoint: no cost recomputation, no transition
 /// lookups. Tie-breaking matches production: candidates are checked in priority
 /// order (PAIRED -> QUERY_ONLY -> TARGET_ONLY) and the first to beat the current
-/// best wins (`>`, not `>=`). The exhaustive test checks this across all short
+/// best wins (`<`, not `<=`). The exhaustive test checks this across all short
 /// inputs.
 ///
-/// Returns three facts: the full grid of `Option<i64>` scores, the best
-/// terminal-inclusive score with its coordinates, and the traceback path. The
-/// wider integers keep expected arithmetic independent of production's i32 scores
-/// and negative-infinity sentinel.
+/// Returns three facts: the full grid of `Option<i64>` costs, the lowest
+/// terminal-inclusive cost with its coordinates, and the traceback path. The
+/// wider integers keep expected arithmetic independent of production's i32 costs
+/// and infinity sentinel.
 ///
-/// Grid scores exclude terminals. The returned best score includes one: for
+/// Grid costs exclude terminals. The returned lowest cost includes one: for
 /// each reachable paired cell the terminal `table[q][0][t][0]` is added, and
-/// the maximum over all such cells is kept. Empty inputs have no anchor and
-/// yield `(i64::MIN, 0, 0)` with an empty trace.
+/// the minimum over all such cells is kept. Empty inputs have no anchor and
+/// yield `(i64::MAX, 0, 0)` with an empty trace.
 type NaiveGrid = Vec<Vec<[Option<i64>; 3]>>;
 
 #[allow(clippy::type_complexity)]
@@ -110,13 +111,13 @@ fn naive_gotoh(
     (i64, usize, usize),
     Vec<(Option<u8>, Option<u8>)>,
 ) {
-    let mut scores = vec![vec![[None; 3]; target.len()]; query.len()];
+    let mut costs = vec![vec![[None; 3]; target.len()]; query.len()];
     let mut preds = vec![vec![[None::<usize>; 3]; target.len()]; query.len()];
 
     if query.is_empty() || target.is_empty() {
-        return (scores, (i64::MIN, 0, 0), Vec::new());
+        return (costs, (i64::MAX, 0, 0), Vec::new());
     }
-    scores[0][0][PAIRED] = Some(0);
+    costs[0][0][PAIRED] = Some(0);
 
     for i in 0..query.len() {
         for j in 0..target.len() {
@@ -137,24 +138,24 @@ fn naive_gotoh(
             if i > 0 && j > 0 {
                 let q_prev = query[i - 1] as usize;
                 let t_prev = target[j - 1] as usize;
-                let diag = scores[i - 1][j - 1];
+                let diag = costs[i - 1][j - 1];
                 let candidates = [
                     (
                         PAIRED,
-                        add_transition_score(diag[PAIRED], table[q_prev][q][t_prev][t]),
+                        add_transition_cost(diag[PAIRED], table[q_prev][q][t_prev][t]),
                     ),
                     (
                         QUERY_ONLY,
-                        add_transition_score(diag[QUERY_ONLY], table[q_prev][q][0][t]),
+                        add_transition_cost(diag[QUERY_ONLY], table[q_prev][q][0][t]),
                     ),
                     (
                         TARGET_ONLY,
-                        add_transition_score(diag[TARGET_ONLY], table[0][q][t_prev][t]),
+                        add_transition_cost(diag[TARGET_ONLY], table[0][q][t_prev][t]),
                     ),
                 ];
                 for &(src, val) in &candidates {
-                    if val > scores[i][j][PAIRED] {
-                        scores[i][j][PAIRED] = val;
+                    if improves(val, costs[i][j][PAIRED]) {
+                        costs[i][j][PAIRED] = val;
                         preds[i][j][PAIRED] = Some(src);
                     }
                 }
@@ -170,20 +171,20 @@ fn naive_gotoh(
             // and is written as one paired column or a longer detour instead.
             if i > 0 {
                 let q_prev = query[i - 1] as usize;
-                let above = scores[i - 1][j];
+                let above = costs[i - 1][j];
                 let candidates = [
                     (
                         PAIRED,
-                        add_transition_score(above[PAIRED], table[q_prev][q][t][0]),
+                        add_transition_cost(above[PAIRED], table[q_prev][q][t][0]),
                     ),
                     (
                         QUERY_ONLY,
-                        add_transition_score(above[QUERY_ONLY], table[q_prev][q][0][0]),
+                        add_transition_cost(above[QUERY_ONLY], table[q_prev][q][0][0]),
                     ),
                 ];
                 for &(src, val) in &candidates {
-                    if val > scores[i][j][QUERY_ONLY] {
-                        scores[i][j][QUERY_ONLY] = val;
+                    if improves(val, costs[i][j][QUERY_ONLY]) {
+                        costs[i][j][QUERY_ONLY] = val;
                         preds[i][j][QUERY_ONLY] = Some(src);
                     }
                 }
@@ -197,20 +198,20 @@ fn naive_gotoh(
             // side of both columns.
             if j > 0 {
                 let t_prev = target[j - 1] as usize;
-                let left = scores[i][j - 1];
+                let left = costs[i][j - 1];
                 let candidates = [
                     (
                         PAIRED,
-                        add_transition_score(left[PAIRED], table[q][0][t_prev][t]),
+                        add_transition_cost(left[PAIRED], table[q][0][t_prev][t]),
                     ),
                     (
                         TARGET_ONLY,
-                        add_transition_score(left[TARGET_ONLY], table[0][0][t_prev][t]),
+                        add_transition_cost(left[TARGET_ONLY], table[0][0][t_prev][t]),
                     ),
                 ];
                 for &(src, val) in &candidates {
-                    if val > scores[i][j][TARGET_ONLY] {
-                        scores[i][j][TARGET_ONLY] = val;
+                    if improves(val, costs[i][j][TARGET_ONLY]) {
+                        costs[i][j][TARGET_ONLY] = val;
                         preds[i][j][TARGET_ONLY] = Some(src);
                     }
                 }
@@ -218,18 +219,18 @@ fn naive_gotoh(
         }
     }
 
-    // Best terminal-inclusive score over all reachable paired cells.
-    let mut best = (i64::MIN, 0, 0);
-    for (i, row) in scores.iter().enumerate() {
+    // Lowest terminal-inclusive cost over all reachable paired cells.
+    let mut best = (i64::MAX, 0, 0);
+    for (i, row) in costs.iter().enumerate() {
         for (j, states) in row.iter().enumerate() {
-            if let Some(score) = states[PAIRED] {
-                let with_terminal = score
-                    + score_column_transition(
+            if let Some(cost) = states[PAIRED] {
+                let with_terminal = cost
+                    + column_transition_cost(
                         table,
                         (query[i] as usize, target[j] as usize),
                         (0, 0),
                     );
-                if with_terminal > best.0 {
+                if with_terminal < best.0 {
                     best = (with_terminal, i, j);
                 }
             }
@@ -269,7 +270,7 @@ fn naive_gotoh(
         "edge endpoint must produce empty trace"
     );
 
-    (scores, best, trace)
+    (costs, best, trace)
 }
 
 /// Every canonical input word, including empty, ordered by length then symbols.
@@ -342,8 +343,8 @@ fn exhaustive_sequences_match_the_naive_reference() {
 /// and the reused grid may hold stale data there.
 ///
 /// Unreachable cells are not pinned to a specific sentinel; the assertion only
-/// checks they stayed below `2 * MAX_EXT * MAX_TRANSITION_SCORE`, the largest
-/// score any bounded path could reach.
+/// checks they stayed above `2 * MAX_EXT * MAX_TRANSITION_COST`, the largest
+/// cost any bounded path could reach.
 fn assert_grid_matches_reference(
     query: &[u8],
     target: &[u8],
@@ -373,10 +374,10 @@ fn assert_grid_matches_reference(
                     );
                 } else {
                     // Do not prescribe the numeric sentinel or its drift. It must
-                    // remain below every score of a reachable bounded path.
+                    // remain above every cost of a reachable bounded path.
                     assert!(
-                        i64::from(value) < -(2 * MAX_EXT as i64 * super::MAX_TRANSITION_SCORE),
-                        "unreachable state {state} at ({i},{j}) acquired score {value}"
+                        i64::from(value) > 2 * MAX_EXT as i64 * super::MAX_TRANSITION_COST,
+                        "unreachable state {state} at ({i},{j}) acquired cost {value}"
                     );
                 }
             }
@@ -384,18 +385,18 @@ fn assert_grid_matches_reference(
     }
 }
 
-/// Assert that production's best score and endpoint match the naive reference.
-fn assert_best_score_matches_reference(
-    (score, qi, tj): (i32, usize, usize),
+/// Assert that production's lowest cost and endpoint match the naive reference.
+fn assert_best_cost_matches_reference(
+    (cost, qi, tj): (i32, usize, usize),
     expected: (i64, usize, usize),
     query: &[u8],
     target: &[u8],
 ) {
-    let (expected_score, expected_qi, expected_tj) = expected;
+    let (expected_cost, expected_qi, expected_tj) = expected;
     assert_eq!(
-        i64::from(score),
-        expected_score,
-        "score: q={query:?} t={target:?}"
+        i64::from(cost),
+        expected_cost,
+        "cost: q={query:?} t={target:?}"
     );
     assert_eq!(
         (qi, tj),
@@ -419,7 +420,7 @@ fn assert_trace_matches_reference(
 }
 
 /// Run production and compare all three facts against the naive reference:
-/// grid, best score, and trace.
+/// grid, lowest cost, and trace.
 fn assert_extension_matches(
     query: &[u8],
     target: &[u8],
@@ -431,26 +432,26 @@ fn assert_extension_matches(
     let best = engine.extend(query.iter().copied(), target.iter().copied());
     assert_grid_matches_reference(query, target, reference, &engine.scratch.grid);
     if query.is_empty() || target.is_empty() {
-        assert_eq!(best.0, super::NEG_INF);
+        assert_eq!(best.0, super::INF);
         return;
     }
-    assert_best_score_matches_reference(best, expected, query, target);
+    assert_best_cost_matches_reference(best, expected, query, target);
     assert_trace_matches_reference(engine, query, target, expected_trace);
 }
 
 /// Domain boundaries: windows `MAX_EXT` past the anchor and extreme transition
-/// scores.
+/// costs.
 ///
 /// Lengths cover the longest window, one below it, the three small windows with
 /// their own code paths, and zero. Two scales bracket the arithmetic: `scale == 1`
-/// for readable off-by-one diagnostics, and `scale == MAX_TRANSITION_SCORE` where
-/// the longest window accumulates close to `NEG_INF`'s headroom limit.
+/// for readable off-by-one diagnostics, and `scale == MAX_TRANSITION_COST` where
+/// the longest window accumulates close to `INF`'s headroom limit.
 #[test]
-fn boundary_dimensions_and_extreme_scores_match_wide_reference() {
+fn boundary_dimensions_and_extreme_costs_match_wide_reference() {
     // One engine across both scales, so its grid carries cells of the other table.
     let zero = [[[[0; 6]; 6]; 6]; 6];
     let mut engine = Gotoh::new(&ScoringModel::new(&zero, Energy(0), Energy(0)));
-    for scale in [1, super::MAX_TRANSITION_SCORE as i32] {
+    for scale in [1, super::MAX_TRANSITION_COST as i32] {
         let mut table = [[[[0; 6]; 6]; 6]; 6];
         for (a, slab) in table.iter_mut().enumerate() {
             for (b, plane) in slab.iter_mut().enumerate() {
@@ -501,8 +502,8 @@ mod generated {
             entries in prop::collection::vec(prop_oneof![
                 4 => Just(0i32),
                 4 => -1000i32..=1000,
-                1 => Just(super::super::MAX_TRANSITION_SCORE as i32),
-                1 => Just(-(super::super::MAX_TRANSITION_SCORE as i32)),
+                1 => Just(super::super::MAX_TRANSITION_COST as i32),
+                1 => Just(-(super::super::MAX_TRANSITION_COST as i32)),
             ], 1296),
             windows in prop::collection::vec((prop::collection::vec(1u8..=5, 0..20),
                 prop::collection::vec(1u8..=5, 0..20)), 1..8),

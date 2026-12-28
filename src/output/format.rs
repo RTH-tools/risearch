@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use crate::alignment::AlignColumn;
 use crate::config::OutputFormat;
 use crate::search::SearchHit;
@@ -90,7 +92,7 @@ fn write_base_fields(
     row.field(itoa.format(hit.target_range.start + 1).as_bytes());
     row.field(itoa.format(hit.target_range.end).as_bytes());
     row.field(&[char::from(hit.strand) as u8]);
-    row.field_with(|buf| append_score_2dp(buf, itoa, hit.energy.to_kcal()));
+    row.field_with(|buf| write!(buf, "{}", hit.energy).expect("writing to a Vec never fails"));
 }
 
 #[inline(always)]
@@ -139,20 +141,6 @@ fn write_alignment_prelude(out: &mut Vec<u8>, hit: &SearchHit) {
 
     push_target_row(out, align);
     out.push(b'\n');
-}
-
-#[inline]
-fn append_score_2dp(buf: &mut Vec<u8>, itoa: &mut itoa::Buffer, score: f64) {
-    let scaled = (score * 100.0).round_ties_even() as i64;
-    if scaled < 0 {
-        buf.push(b'-');
-    }
-    let v = scaled.unsigned_abs();
-    buf.extend_from_slice(itoa.format(v / 100).as_bytes());
-    buf.push(b'.');
-    let frac = (v % 100) as u8;
-    buf.push(b'0' + (frac / 10));
-    buf.push(b'0' + (frac % 10));
 }
 
 fn push_pairing_string(buf: &mut Vec<u8>, alignment: &[AlignColumn]) {

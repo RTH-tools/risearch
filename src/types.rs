@@ -156,7 +156,7 @@ impl From<Strand> for char {
     }
 }
 
-/// Represents thermodynamic energy, internally stored as an integer (scaling kcal/mol by 10,000).
+/// Free energy, negative is favourable. Stored as an integer (scaling kcal/mol by 10,000).
 /// All conversions from floating-point values expect inputs in kcal/mol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Energy(pub(crate) i32);
@@ -219,19 +219,6 @@ impl std::ops::Add for Energy {
     }
 }
 
-impl std::ops::Sub for Energy {
-    type Output = Self;
-
-    #[track_caller]
-    fn sub(self, rhs: Self) -> Self::Output {
-        Self(
-            self.0
-                .checked_sub(rhs.0)
-                .expect("Energy subtraction overflowed i32"),
-        )
-    }
-}
-
 impl std::ops::Mul<usize> for Energy {
     type Output = Self;
 
@@ -246,9 +233,13 @@ impl std::ops::Mul<usize> for Energy {
     }
 }
 
+/// kcal/mol with two decimals; exact halves go to the even digit.
 impl std::fmt::Display for Energy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:.2}", self.to_kcal())
+        let hundredths = (self.to_kcal() * 100.0).round_ties_even() as i64;
+        let sign = if hundredths < 0 { "-" } else { "" };
+        let hundredths = hundredths.unsigned_abs();
+        write!(f, "{sign}{}.{:02}", hundredths / 100, hundredths % 100)
     }
 }
 
@@ -418,13 +409,11 @@ mod tests {
     #[test]
     fn energy_arithmetic_is_checked_integer_arithmetic() {
         assert_eq!(Energy(3) + Energy(4), Energy(7));
-        assert_eq!(Energy(3) - Energy(4), Energy(-1));
         assert_eq!(Energy(-3) * 4, Energy(-12));
         assert!(Energy(-1) < Energy(0));
         assert!(Energy::MIN < Energy(i32::MIN + 1));
         for overflow in [
             (|| Energy(i32::MAX) + Energy(1)) as fn() -> Energy,
-            || Energy(i32::MIN) - Energy(1),
             || Energy(i32::MAX) * 2,
             || Energy(1) * usize::MAX,
         ] {
@@ -437,6 +426,9 @@ mod tests {
         assert_eq!(Energy(-12300).to_string(), "-1.23");
         assert_eq!(Energy(123456).to_string(), "12.35");
         assert_eq!(Energy(0).to_string(), "0.00");
+        assert_eq!(Energy(-50).to_string(), "0.00");
+        assert_eq!(Energy(-299550).to_string(), "-29.96");
+        assert_eq!(Energy(-299450).to_string(), "-29.94");
     }
 
     #[test]
