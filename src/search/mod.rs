@@ -2,7 +2,7 @@
 //!
 //! Queries run in parallel across rayon workers. Each worker seeds one query
 //! against the shared [`TargetIndex`], extends each seed with DP, drops hits
-//! above `delta_g`, deduplicates overlapping bounding boxes (unless
+//! above `delta_g`, keeps the best hit per bounding box (unless
 //! `no_dedup` is set), and passes the query's hits to a [`HitSink`].
 
 mod extension;
@@ -461,10 +461,8 @@ mod tests {
         assert_eq!(kept, "PPUWUPUTWUPWW");
     }
 
-    /// The deduped set must be stable across runs. `dedup_hits` drains a HashMap,
-    /// so a tie-break that depended on hash/iteration order would surface here as
-    /// run-to-run drift (two HashMaps use different random seeds). This covers
-    /// behavior raw-hit comparisons cannot exercise because they bypass deduplication.
+    /// The deduped set must be stable across runs. Raw-hit comparisons cannot
+    /// show this, because they bypass deduplication.
     #[rstest]
     fn dedup_result_is_deterministic(
         #[values(SearchConfig::default, agreement_config, collision_config)]

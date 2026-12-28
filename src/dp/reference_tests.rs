@@ -16,7 +16,7 @@
 //! Inputs are canonical ranks, matching the DP boundary. A result tuple is
 //! `(score_including_terminal, query_offset, target_offset)`: offsets are zero-based
 //! from the paired anchor, so they also count consumed bases beyond that anchor.
-//! Ranks are `Base` discriminants: 0 is a gap, 1 to 5 are A, C, G, N, U. Rank 0
+//! Ranks 1 to 5 are the `Base` codes A, C, G, N, U, and 0 is a gap. Rank 0
 //! never occurs in an input window, only as a tensor coordinate naming the gapped
 //! side of a column. Scores are raw tensor units, with no energy conversion.
 //!
