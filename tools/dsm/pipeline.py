@@ -149,6 +149,7 @@ def generate_duplex_pairs(
     return result
 
 
+_DNA_HELIX_PARAMS = Path(__file__).with_name("dna_santalucia2004.par")
 _HYBRID_PARAMS = Path(__file__).with_name("rna_dna_sugimoto1995.par")
 
 
@@ -161,6 +162,7 @@ def _init_worker(dsm_id: DsmId, temperature: float) -> None:
             RNA.update_fold_params()
         case ParamSet.DNA:
             RNA.params_load_DNA_Mathews2004()
+            RNA.params_load_from_string(_DNA_HELIX_PARAMS.read_text())
         case ParamSet.RNA:
             RNA.params_load_RNA_Turner2004()
 

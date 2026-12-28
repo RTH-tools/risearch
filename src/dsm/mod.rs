@@ -217,7 +217,7 @@ mod tests {
         // An AC/UG stack is asymmetric in the mixed-strand model.
         for (name, init, ac_ug, gg_cc) in [
             ("t04", 41000, -21796, -33016),
-            ("slh04", 10000, -13853, -18006),
+            ("slh04", 19600, -14229, -18407),
             ("s95-rna-dna", 25500, -20478, -29009),
         ] {
             let (actual_init, table) = DsmRegistry::load(&DsmId::from(name), 37).unwrap();
@@ -322,7 +322,7 @@ mod tests {
     fn bundled_model_tables_are_bitwise_stable() {
         for (name, expected) in [
             ("t04", 0xAE51_AFDF_14D8_967D_u64),
-            ("slh04", 0x5CFE_222A_57FE_E4FE),
+            ("slh04", 0x93E0_8599_A60D_2230),
             ("s95-rna-dna", 0x56AD_D4A0_752E_C63C),
             ("s95-dna-rna", 0x0D67_1F60_2BF0_8B4C),
         ] {

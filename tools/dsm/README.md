@@ -13,6 +13,11 @@ Three parameter sets, five temperatures each (0, 25, 37, 42, 50 °C):
 | slh04  | SantaLucia-Hicks 2004 (DNA/DNA)    | Yes             |
 | s95    | Sugimoto 1995 (RNA/DNA hybrid)     | No              |
 
+The papers behind `slh04` and `s95` do not supply every value:
+
+- `slh04`: Watson-Crick stacks, initiation and terminal A-T are SantaLucia & Hicks 2004; bulges, loops and G-T pairs come from ViennaRNA's `DNA_Mathews2004` set.
+- `s95`: Watson-Crick stacks are Sugimoto 1995; initiation, end penalties, bulges and loops are averages of ViennaRNA's RNA and DNA sets.
+
 ## How it works
 
 1. **Generate** random query/target duplex pairs (600K total per temperature)
@@ -59,6 +64,7 @@ uv run python pipeline.py one t04 37
 
 - `dtypes.py` — types: `Base`, `ParamSet`, `DsmId`, `DsmTable`, `DsmData`
 - `pipeline.py` — generation, regression, matrix construction, CLI
+- `dna_santalucia2004.par` — SantaLucia & Hicks 2004 DNA helix parameters, loaded on top of ViennaRNA's DNA set
 - `rna_dna_sugimoto1995.par` — Sugimoto 1995 RNA/DNA hybrid parameters for ViennaRNA
 
 ## Notes
