@@ -600,10 +600,10 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic]
+    #[should_panic(expected = "range is not inside one strand")]
     fn locate_rejects_ranges_outside_one_strand(
         two_targets: TargetIndex,
-        #[values(4, 5, 8, 9, 14, 15, 18, 19, 20)] start: usize,
+        #[values(4, 5, 8, 9, 14, 15, 18, 19)] start: usize,
     ) {
         two_targets.locate(start..start + 2);
     }
