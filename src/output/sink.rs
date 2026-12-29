@@ -9,7 +9,7 @@ use crate::index::TargetIndex;
 use crate::output::format::{format_hit_into, BINDING_SITE_FLANK_LEN};
 use crate::output::writer::{build_multifile_paths, OutputWriter};
 use crate::search::{HitSink, SearchHit};
-use crate::seq::Sequence;
+use crate::types::Base;
 
 /// Turns each query's hits into text rows.
 ///
@@ -21,7 +21,7 @@ use crate::seq::Sequence;
 /// gzip and zstd write their trailer when the writer drops, so drop the sink only
 /// after the search returns.
 pub struct TextSink<'a> {
-    queries: &'a [(String, Sequence)],
+    queries: &'a [(String, Vec<Base>)],
     targets: &'a TargetIndex,
     format: OutputFormat,
     out: OutputWriter,
@@ -35,7 +35,7 @@ impl<'a> TextSink<'a> {
     /// `query_idx`, so a different pair silently attributes rows to the wrong
     /// sequences.
     pub fn new(
-        queries: &'a [(String, Sequence)],
+        queries: &'a [(String, Vec<Base>)],
         targets: &'a TargetIndex,
         output: &OutputConfig,
         output_path: &Path,
@@ -104,7 +104,7 @@ mod tests {
     use crate::types::Strand;
     use crate::Energy;
 
-    fn queries() -> Vec<(String, Sequence)> {
+    fn queries() -> Vec<(String, Vec<Base>)> {
         read_sequences_from(b">q1\nAAAA\n>q2\nCCCC\n>q3\nAAAAA\n".as_slice(), "inline").unwrap()
     }
 

@@ -29,7 +29,6 @@ use rkyv::{Archive, Serialize};
 use tempfile::Builder;
 
 use crate::error::{Error, Result};
-use crate::seq::Sequence;
 use crate::types::{Base, Strand, SYMBOL_COUNT};
 
 // rkyv stores `ArchivedU64`/`ArchivedUsize` as 64-bit little-endian; we cast
@@ -52,7 +51,7 @@ impl TargetIndex {
     ///
     /// `threads` sets the OpenMP thread count when built with the `openmp`
     /// feature (`None` uses the OpenMP default); ignored otherwise.
-    pub fn build(targets: Vec<(String, Sequence)>, threads: Option<NonZeroUsize>) -> Result<Self> {
+    pub fn build(targets: Vec<(String, Vec<Base>)>, threads: Option<NonZeroUsize>) -> Result<Self> {
         if targets.is_empty() {
             return Err(Error::Input("No target sequences to index".into()));
         }
@@ -440,14 +439,14 @@ mod tests {
     use tempfile::{tempdir, NamedTempFile};
 
     use crate::error::{Error, Result};
-    use crate::seq::Sequence;
+    use crate::fastx::parse_sequence;
     use crate::types::{Base, Strand};
 
     use super::{header, TargetIndex, FORMAT_VERSION, HEADER_LEN, SENTINEL};
 
     #[fixture]
     fn target_index(#[default("t")] id: &str, #[default(1)] len: usize) -> TargetIndex {
-        TargetIndex::build(vec![(id.into(), Sequence::from(vec![Base::A; len]))], None).unwrap()
+        TargetIndex::build(vec![(id.into(), vec![Base::A; len])], None).unwrap()
     }
 
     /// Raw archive layout for forging invalid inputs that `TargetIndex` cannot construct.
@@ -495,18 +494,12 @@ mod tests {
         format!("{err:#}")
     }
 
-    fn arbitrary_targets() -> impl Strategy<Value = Vec<(String, Sequence)>> {
+    fn arbitrary_targets() -> impl Strategy<Value = Vec<(String, Vec<Base>)>> {
         let base = prop_oneof![Just(Base::A), Just(Base::C), Just(Base::G), Just(Base::U)];
         prop::collection::vec(
             ("[a-z0-9_]{1,12}", prop::collection::vec(base, 1..32)),
             1..8,
         )
-        .prop_map(|records| {
-            records
-                .into_iter()
-                .map(|(id, bases)| (id, Sequence::from(bases)))
-                .collect()
-        })
     }
 
     #[cfg(not(miri))]
@@ -573,8 +566,8 @@ mod tests {
     fn two_targets() -> TargetIndex {
         TargetIndex::build(
             vec![
-                ("t0".into(), Sequence::from(vec![Base::A; 5])),
-                ("t1".into(), Sequence::from(vec![Base::C; 3])),
+                ("t0".into(), vec![Base::A; 5]),
+                ("t1".into(), vec![Base::C; 3]),
             ],
             None,
         )
@@ -616,8 +609,8 @@ mod tests {
         #[case] five_prime: [Base; 2],
         #[case] three_prime: [Base; 2],
     ) {
-        let filler = Sequence::from(vec![Base::N; 3]);
-        let target = Sequence::try_from(b"AAGCU".as_slice()).unwrap();
+        let filler = vec![Base::N; 3];
+        let target = parse_sequence(b"AAGCU").unwrap();
         let index = TargetIndex::build(
             vec![
                 ("before".into(), filler.clone()),

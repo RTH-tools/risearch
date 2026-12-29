@@ -14,14 +14,14 @@ use super::test_support::{
 };
 use super::SearchHit;
 use crate::types::Strand;
-use crate::{SearchConfig, Sequence, TargetIndex};
+use crate::{Base, SearchConfig, TargetIndex};
 use rstest::rstest;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 fn hit_keys(
     hits: Vec<SearchHit>,
-    queries: &[(String, Sequence)],
+    queries: &[(String, Vec<Base>)],
     targets: &TargetIndex,
 ) -> Vec<impl Ord + std::fmt::Debug> {
     let mut keys: Vec<_> = hits
@@ -221,7 +221,7 @@ fn reverse_complemented_targets_mirror_named_hits(
                 .rev()
                 .map(|base| base.complement())
                 .collect();
-            (name.clone(), Sequence::from(flipped))
+            (name.clone(), flipped)
         })
         .collect();
     let flipped = TargetIndex::build(flipped_records, Some(NonZeroUsize::MIN)).unwrap();

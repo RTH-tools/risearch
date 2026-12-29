@@ -108,8 +108,8 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::fastx::parse_sequence;
     use crate::index::IndexedSequence;
-    use crate::seq::Sequence;
 
     /// A GU/CA seed with a query bulge on its left and a target bulge on its
     /// right, so the strands grow by different lengths and neither side reads
@@ -153,7 +153,7 @@ mod tests {
         #[case] query_row: &str,
         #[case] target_row: &str,
     ) {
-        let bases = |text: &str| Sequence::try_from(text.as_bytes()).unwrap();
+        let bases = |text: &str| parse_sequence(text.as_bytes()).unwrap();
         let query = bases(QUERY);
         // `N` keeps target positions off zero.
         let target = bases(&format!("NNN{TARGET}NN"));

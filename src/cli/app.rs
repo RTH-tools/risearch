@@ -10,7 +10,7 @@ use log::{debug, info, trace};
 use crate::cli::args::validate_output_parent;
 use risearch::config::STDIO;
 use risearch::fastx::{read_sequences, read_sequences_from};
-use risearch::{output, search, Sequence, TargetIndex};
+use risearch::{output, search, Base, TargetIndex};
 
 use crate::cli::{Cli, Commands, SearchArgs};
 
@@ -57,7 +57,7 @@ fn cmd_search(cmd: SearchArgs) -> Result<()> {
     Ok(())
 }
 
-fn read_input(path: &Path) -> Result<Vec<(String, Sequence)>> {
+fn read_input(path: &Path) -> Result<Vec<(String, Vec<Base>)>> {
     let records = if path == Path::new(STDIO) {
         read_sequences_from(io::stdin(), "<stdin>")?
     } else {

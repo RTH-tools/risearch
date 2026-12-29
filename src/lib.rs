@@ -68,7 +68,6 @@ pub(crate) mod index;
 pub mod output;
 pub mod search;
 pub(crate) mod seed;
-pub mod seq;
 pub mod types; // Core domain types
 
 /// Internals the benches measure. Not public API.
@@ -86,7 +85,6 @@ pub use alignment::AlignColumn;
 pub use dsm::DsmRegistry;
 pub use error::{Error, Result};
 pub use index::TargetIndex;
-pub use seq::Sequence;
 pub use types::{Base, Energy, Strand};
 
 // Search API re-exports for library usage

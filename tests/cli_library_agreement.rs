@@ -6,7 +6,7 @@
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use risearch::fastx::read_sequences;
-use risearch::{run_search, Energy, SearchConfig, SearchHit, Sequence, TargetIndex, VecSink};
+use risearch::{run_search, Base, Energy, SearchConfig, SearchHit, TargetIndex, VecSink};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -30,7 +30,7 @@ fn config() -> SearchConfig {
 }
 
 fn collect(
-    query: &[(String, Sequence)],
+    query: &[(String, Vec<Base>)],
     target: &TargetIndex,
     config: &SearchConfig,
 ) -> Vec<SearchHit> {

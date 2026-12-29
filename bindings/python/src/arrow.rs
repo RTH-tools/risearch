@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use arrow_array::builder::{Float64Builder, LargeStringBuilder, StringBuilder, UInt64Builder};
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use risearch::{HitSink, Result, SearchHit, Sequence, TargetIndex};
+use risearch::{Base, HitSink, Result, SearchHit, TargetIndex};
 
 #[derive(Default)]
 struct HitColumns {
@@ -25,13 +25,13 @@ struct HitColumns {
 /// Appends each query's hits straight into the Arrow columns as that query
 /// finishes, so the full hit set is never materialized at once.
 pub(crate) struct ArrowSink<'a> {
-    queries: &'a [(String, Sequence)],
+    queries: &'a [(String, Vec<Base>)],
     targets: &'a TargetIndex,
     columns: Mutex<HitColumns>,
 }
 
 impl<'a> ArrowSink<'a> {
-    pub(crate) fn new(queries: &'a [(String, Sequence)], targets: &'a TargetIndex) -> Self {
+    pub(crate) fn new(queries: &'a [(String, Vec<Base>)], targets: &'a TargetIndex) -> Self {
         Self {
             queries,
             targets,

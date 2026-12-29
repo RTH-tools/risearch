@@ -12,7 +12,6 @@ use rayon::ThreadPoolBuilder;
 use risearch::bench_only::seed_query;
 use risearch::config::{ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, SeedConfig};
 use risearch::search::run_search;
-use risearch::seq::Sequence;
 use risearch::types::{Base, DsmId};
 use risearch::Energy;
 use risearch::TargetIndex;
@@ -46,14 +45,13 @@ impl SimpleLcg {
 }
 
 struct ProductionSearchDataset {
-    queries: Vec<(String, Sequence)>,
+    queries: Vec<(String, Vec<Base>)>,
     targets: TargetIndex,
 }
 
-fn generate_sequence(len: usize, seed: u64) -> Sequence {
+fn generate_sequence(len: usize, seed: u64) -> Vec<Base> {
     let mut rng = SimpleLcg::new(seed);
-    let bases: Vec<Base> = (0..len).map(|_| rng.next_base()).collect();
-    Sequence::from(bases)
+    (0..len).map(|_| rng.next_base()).collect()
 }
 
 fn build_production_dataset(
@@ -65,16 +63,11 @@ fn build_production_dataset(
         .map(|i| generate_sequence(query_len, 1_000 + i as u64))
         .collect();
     let mut targets: Vec<Vec<Base>> = [9_999, 19_999]
-        .map(|seed| {
-            generate_sequence(target_len, seed)
-                .iter()
-                .copied()
-                .collect()
-        })
+        .map(|seed| generate_sequence(target_len, seed))
         .into();
     for (i, query) in queries.iter().enumerate() {
         let start = 1_000 + i * 1_000;
-        let reverse_complement = query[..]
+        let reverse_complement = query
             .iter()
             .rev()
             .map(|base| base.complement())
@@ -82,7 +75,6 @@ fn build_production_dataset(
         targets[0][start..start + query.len()].copy_from_slice(&reverse_complement);
         targets[1][start..start + query.len()].copy_from_slice(query);
     }
-    let targets = targets.into_iter().map(Sequence::from).collect::<Vec<_>>();
 
     let queries = queries
         .into_iter()
@@ -122,7 +114,11 @@ fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
     }
 }
 
-fn seed_count(queries: &[(String, Sequence)], targets: &TargetIndex, config: &SeedConfig) -> usize {
+fn seed_count(
+    queries: &[(String, Vec<Base>)],
+    targets: &TargetIndex,
+    config: &SeedConfig,
+) -> usize {
     let mut count = 0;
     for (_, seq) in queries {
         seed_query(seq, targets, config, |hit| {

@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 
 use super::{run_search, SearchHit, VecSink};
 use crate::error::Result;
-use crate::fastx::read_sequences;
-use crate::{Energy, SearchConfig, Sequence, TargetIndex};
+use crate::fastx::{parse_sequence, read_sequences};
+use crate::{Base, Energy, SearchConfig, TargetIndex};
 
 /// A `tests/data` file, resolved against the crate root the way
 /// `tests/cli_library_agreement.rs` resolves it.
@@ -17,11 +17,11 @@ fn data(name: &str) -> PathBuf {
 }
 
 /// Query records of the shared corpus.
-pub(super) static QUERIES: LazyLock<Vec<(String, Sequence)>> =
+pub(super) static QUERIES: LazyLock<Vec<(String, Vec<Base>)>> =
     LazyLock::new(|| read_sequences(data("query.fa")).unwrap());
 
 /// Target records of the shared corpus.
-pub(super) static TARGET_RECORDS: LazyLock<Vec<(String, Sequence)>> =
+pub(super) static TARGET_RECORDS: LazyLock<Vec<(String, Vec<Base>)>> =
     LazyLock::new(|| read_sequences(data("target.fa")).unwrap());
 
 /// Index built over [`TARGET_RECORDS`].
@@ -29,15 +29,10 @@ pub(super) static TARGETS: LazyLock<TargetIndex> =
     LazyLock::new(|| TargetIndex::build(TARGET_RECORDS.clone(), None).unwrap());
 
 /// Records from `(name, sequence text)` pairs.
-pub(super) fn records(pairs: &[(&str, &str)]) -> Vec<(String, Sequence)> {
+pub(super) fn records(pairs: &[(&str, &str)]) -> Vec<(String, Vec<Base>)> {
     pairs
         .iter()
-        .map(|&(name, text)| {
-            (
-                name.to_string(),
-                Sequence::try_from(text.as_bytes()).unwrap(),
-            )
-        })
+        .map(|&(name, text)| (name.to_string(), parse_sequence(text.as_bytes()).unwrap()))
         .collect()
 }
 
@@ -82,7 +77,7 @@ pub(super) fn no_dedup_config() -> SearchConfig {
 
 /// Run the production search and collect its hits.
 pub(super) fn search(
-    queries: &[(String, Sequence)],
+    queries: &[(String, Vec<Base>)],
     targets: &TargetIndex,
     config: &SearchConfig,
 ) -> Result<Vec<SearchHit>> {

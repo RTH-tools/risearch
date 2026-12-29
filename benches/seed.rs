@@ -7,7 +7,6 @@ use std::hint::black_box;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use risearch::bench_only::{seed_query, SeedHit};
 use risearch::config::SeedConfig;
-use risearch::seq::Sequence;
 use risearch::types::Base;
 use risearch::TargetIndex;
 
@@ -39,14 +38,13 @@ impl SimpleLcg {
 }
 
 struct ProductionSeedDataset {
-    queries: Vec<Sequence>,
+    queries: Vec<Vec<Base>>,
     targets: TargetIndex,
 }
 
-fn generate_sequence(len: usize, seed: u64) -> Sequence {
+fn generate_sequence(len: usize, seed: u64) -> Vec<Base> {
     let mut rng = SimpleLcg::new(seed);
-    let bases: Vec<Base> = (0..len).map(|_| rng.next_base()).collect();
-    Sequence::from(bases)
+    (0..len).map(|_| rng.next_base()).collect()
 }
 
 fn build_production_dataset(

@@ -26,8 +26,7 @@ use crate::dsm::ScoringModel;
 use crate::error::{Error, Result};
 use crate::index::TargetIndex;
 use crate::seed::seed_query;
-use crate::seq::Sequence;
-use crate::types::{Energy, Strand};
+use crate::types::{Base, Energy, Strand};
 
 /// One accepted interaction between a query span and a target span.
 ///
@@ -118,7 +117,7 @@ impl HitSink for VecSink {
 /// `query_idx` passed to [`HitSink::consume`] and stored in
 /// [`SearchHit::query_idx`] is the position in `queries`.
 pub fn run_search(
-    queries: &[(String, Sequence)],
+    queries: &[(String, Vec<Base>)],
     targets: &TargetIndex,
     opts: &SearchConfig,
     sink: &dyn HitSink,
@@ -157,7 +156,7 @@ pub fn run_search(
 }
 
 /// Validate query count, uniqueness, length limits, and seed intervals up front.
-fn validate_queries(queries: &[(String, Sequence)], opts: &SearchConfig) -> Result<()> {
+fn validate_queries(queries: &[(String, Vec<Base>)], opts: &SearchConfig) -> Result<()> {
     if queries.is_empty() {
         return Err(Error::Input("No query sequences provided".into()));
     }
@@ -215,7 +214,7 @@ impl<'a> SearchWorker<'a> {
     fn search(
         &mut self,
         query_idx: usize,
-        query: &Sequence,
+        query: &[Base],
         targets: &TargetIndex,
     ) -> Result<Vec<SearchHit>> {
         let opts = self.opts;
@@ -283,7 +282,7 @@ mod tests {
         agreement_config, collision_config, config, records, search, QUERIES, TARGETS,
     };
     use super::*;
-    use crate::types::{Base, DsmId};
+    use crate::types::DsmId;
     use rstest::rstest;
 
     #[test]
