@@ -128,6 +128,71 @@ impl PairType {
     }
 }
 
+/// One alignment column. An alignment is a run of them in physical duplex order.
+///
+/// The order is arbitrary but fixed; deduplication settles exact ties with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AlignColumn {
+    /// Both strands consumed a base.
+    Pair(Base, Base),
+    /// Query consumed a base opposite a gap on the target.
+    QueryBulge(Base),
+    /// Target consumed a base opposite a gap on the query.
+    TargetBulge(Base),
+}
+
+const _: () = assert!(size_of::<AlignColumn>() == 2);
+
+impl AlignColumn {
+    /// Letter in the pairing string: `P` for a Watson-Crick pair, `W` for a G-U
+    /// wobble, `U` for any other pair, `Q` for an extra query base and `T` for an
+    /// extra target base.
+    #[inline]
+    pub const fn code(self) -> char {
+        match self {
+            Self::Pair(query, target) => match query.pair_type(target) {
+                PairType::Canonical => 'P',
+                PairType::Wobble => 'W',
+                PairType::Mismatch | PairType::Ambiguous => 'U',
+            },
+            Self::QueryBulge(_) => 'Q',
+            Self::TargetBulge(_) => 'T',
+        }
+    }
+
+    /// Connector drawn between the two strands: `|` for a Watson-Crick pair, `:`
+    /// for a G-U wobble, blank otherwise.
+    #[inline]
+    pub const fn connector(self) -> char {
+        match self {
+            Self::Pair(query, target) => match query.pair_type(target) {
+                PairType::Canonical => '|',
+                PairType::Wobble => ':',
+                PairType::Mismatch | PairType::Ambiguous => ' ',
+            },
+            Self::QueryBulge(_) | Self::TargetBulge(_) => ' ',
+        }
+    }
+
+    /// Query-side base, or `None` on a target bulge.
+    #[inline]
+    pub const fn query(self) -> Option<Base> {
+        match self {
+            Self::Pair(query, _) | Self::QueryBulge(query) => Some(query),
+            Self::TargetBulge(_) => None,
+        }
+    }
+
+    /// Target-side base, or `None` on a query bulge.
+    #[inline]
+    pub const fn target(self) -> Option<Base> {
+        match self {
+            Self::Pair(_, target) | Self::TargetBulge(target) => Some(target),
+            Self::QueryBulge(_) => None,
+        }
+    }
+}
+
 /// Size of a table indexed by base code. Slot zero is not a base.
 pub(crate) const SYMBOL_COUNT: usize = Base::U.as_usize() + 1;
 
@@ -243,26 +308,9 @@ impl std::fmt::Display for Energy {
     }
 }
 
-/// Dinucleotide stacking model (DSM) selector: a bundled identifier from
-/// `DsmRegistry::all_names()` or a path to a TSV table.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct DsmId(pub String);
-
-impl std::fmt::Display for DsmId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&str> for DsmId {
-    fn from(s: &str) -> Self {
-        Self(s.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Base, DsmId, Energy, PairType, Strand};
+    use super::{AlignColumn, Base, Energy, PairType, Strand};
 
     const BASES: [Base; 5] = [Base::A, Base::C, Base::G, Base::N, Base::U];
     const CANONICAL: [(Base, Base); 4] = [
@@ -432,8 +480,22 @@ mod tests {
     }
 
     #[test]
-    fn dsm_id_displays_its_name() {
-        assert_eq!(DsmId::from("t04").to_string(), "t04");
-        assert_eq!(DsmId::default(), DsmId(String::new()));
+    fn a_column_gives_its_bases_letter_and_connector() {
+        use AlignColumn::{Pair, QueryBulge, TargetBulge};
+        use Base::{A, C, G, N, U};
+        for (column, bases, code, connector) in [
+            (Pair(A, U), (Some(A), Some(U)), 'P', '|'),
+            (Pair(G, C), (Some(G), Some(C)), 'P', '|'),
+            (Pair(G, U), (Some(G), Some(U)), 'W', ':'),
+            (Pair(U, G), (Some(U), Some(G)), 'W', ':'),
+            (Pair(A, G), (Some(A), Some(G)), 'U', ' '),
+            (Pair(N, U), (Some(N), Some(U)), 'U', ' '),
+            (QueryBulge(G), (Some(G), None), 'Q', ' '),
+            (TargetBulge(U), (None, Some(U)), 'T', ' '),
+        ] {
+            assert_eq!((column.query(), column.target()), bases, "{column:?}");
+            assert_eq!(column.code(), code, "{column:?}");
+            assert_eq!(column.connector(), connector, "{column:?}");
+        }
     }
 }

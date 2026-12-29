@@ -1,10 +1,9 @@
-use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use risearch::config::{
     ScoreConfig, MAX_PENALTY_KCAL, MAX_TEMPERATURE_C, MIN_PENALTY_KCAL, MIN_TEMPERATURE_C,
 };
-use risearch::types::{DsmId, Energy};
-use risearch::DsmRegistry;
-use std::path::Path;
+use risearch::types::Energy;
+use risearch::ParamSet;
+use std::path::PathBuf;
 
 fn parse_penalty(s: &str) -> Result<Energy, String> {
     let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
@@ -28,44 +27,35 @@ fn parse_temperature(s: &str) -> Result<i32, String> {
     Ok(v)
 }
 
-fn parse_params_file(s: &str) -> Result<DsmId, String> {
-    if !Path::new(s).is_file() {
+fn parse_params_file(s: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(s);
+    if !path.is_file() {
         return Err("not an existing file".into());
     }
-    std::path::absolute(s)
-        .map_err(|e| e.to_string())?
-        .into_os_string()
-        .into_string()
-        .map(DsmId)
-        .map_err(|p| format!("{p:?} is not valid UTF-8"))
+    Ok(path)
 }
 
 /// Arguments for global scoring model
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct ScoreArgs {
-    /// Nearest-neighbor energy parameter set (use --params-file for a TSV table)
+    /// Nearest-neighbor energy parameter set
     #[arg(
         short = 'P',
         long = "params",
         value_name = "NAME",
-        default_value_t = ScoreConfig::default().dsm_id,
-        value_parser = PossibleValuesParser::new(
-            DsmRegistry::all_models()
-                .iter()
-                .map(|&(name, help)| PossibleValue::new(name).help(help))
-        ).map(DsmId),
-        conflicts_with = "params_file"
+        value_enum,
+        default_value_t = ScoreConfig::default().params
     )]
-    pub(crate) dsm_id: DsmId,
+    pub(crate) params: ParamSet,
 
-    /// Read energy parameters from a TSV table, used as-is at any temperature; cannot be combined
-    /// with --params
+    /// Read energies from a TOML file and use them in place of those in --params
     ///
-    /// Tab-separated, with the header q1, q2, t1, t2, delta_g_kcal_per_mol. Each row is the
-    /// stacking free energy in kcal/mol of query bases q1 q2 (5' to 3') over target bases t1 t2
-    /// (3' to 5'). The README describes the format in full.
+    /// Uses the same directed TOML schema that `risearch params t04` prints: each entry gives
+    /// `{ dG37 = ..., dH = ... }` in kcal/mol (`dH` may be omitted at 37 °C), and sequence keys
+    /// are query 5'→3' over target 3'→5' (e.g. `"AC/UG"`). Entries not listed keep their bundled
+    /// energy. See the README for the full schema.
     #[arg(long = "params-file", value_name = "FILE", value_parser = parse_params_file)]
-    pub(crate) params_file: Option<DsmId>,
+    pub(crate) params_file: Option<PathBuf>,
 
     #[arg(
         short = 'd',
@@ -88,21 +78,22 @@ pub(crate) struct ScoreArgs {
         long = "temperature",
         value_name = "TEMP",
         help = format!(
-            "Temperature for energy calculations (degrees Celsius, {MIN_TEMPERATURE_C}–{MAX_TEMPERATURE_C}; ignored by custom TSV tables) [default: {}]",
-            ScoreConfig::default().temperature
+            "Temperature for energy calculations (degrees Celsius, {MIN_TEMPERATURE_C}–{MAX_TEMPERATURE_C})"
         ),
+        default_value_t = ScoreConfig::default().temperature,
         value_parser = parse_temperature
     )]
-    pub(crate) temperature: Option<i32>,
+    pub(crate) temperature: i32,
 }
 
 impl From<ScoreArgs> for ScoreConfig {
     fn from(value: ScoreArgs) -> Self {
-        ScoreConfig::new(
-            value.params_file.unwrap_or(value.dsm_id),
-            value.penalty,
-            value.temperature,
-        )
+        ScoreConfig {
+            params: value.params,
+            params_file: value.params_file,
+            penalty: value.penalty,
+            temperature: value.temperature,
+        }
     }
 }
 
@@ -122,62 +113,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn score_args_carry_every_field_into_the_config() {
-        let config = ScoreConfig::from(ScoreArgs {
-            dsm_id: DsmId::from("slh04"),
-            params_file: None,
-            penalty: Energy::try_from(7.0).unwrap(),
-            temperature: Some(42),
-        });
-
-        assert_eq!(config.dsm_id, DsmId::from("slh04"));
-        assert_eq!(config.penalty, Energy::try_from(7.0).unwrap());
-        assert_eq!(config.temperature, 42);
-    }
-
-    #[test]
-    fn omitted_temperature_falls_back_to_the_config_default() {
-        let config = ScoreConfig::from(ScoreArgs {
-            dsm_id: DsmId::from("t04"),
-            params_file: None,
-            penalty: Energy::try_from(7.0).unwrap(),
-            temperature: None,
-        });
-
-        // 37 is also stated in bindings/python/risearch/__init__.py and its README.
-        assert_eq!(config.temperature, 37);
-    }
-
-    fn dsm_id(args: &[&str]) -> Result<DsmId, clap::Error> {
+    fn config(args: &[&str]) -> Result<ScoreConfig, clap::Error> {
         let base = ["risearch", "search", "-q", "q.fa", "-t", "t.idx"];
         let Commands::Search(search) = Cli::try_parse_from([&base[..], args].concat())?.command
         else {
             unreachable!()
         };
-        Ok(ScoreConfig::from(search.score).dsm_id)
-    }
-
-    #[rstest]
-    #[case::default(&[], "t04")]
-    #[case::params(&["--params", "slh04"], "slh04")]
-    fn selected_set_reaches_the_config(#[case] args: &[&str], #[case] expected: &str) {
-        assert_eq!(dsm_id(args).unwrap(), DsmId::from(expected));
+        Ok(search.score.into())
     }
 
     #[test]
-    fn params_file_reaches_the_config_as_an_absolute_path() {
-        let expected = std::env::current_dir().unwrap().join("Cargo.toml");
-        assert_eq!(
-            dsm_id(&["--params-file", "Cargo.toml"]).unwrap(),
-            DsmId::from(expected.to_str().unwrap())
-        );
+    fn score_args_carry_every_field_into_the_config() {
+        let args = "-P slh04 --params-file Cargo.toml -d 7 -T 42";
+        let config = config(&args.split(' ').collect::<Vec<_>>()).unwrap();
+
+        assert_eq!(config.params, ParamSet::Slh04);
+        assert_eq!(config.params_file, Some("Cargo.toml".into()));
+        assert_eq!(config.penalty, Energy::try_from(7.0).unwrap());
+        assert_eq!(config.temperature, 42);
+    }
+
+    #[test]
+    fn omitted_score_args_fall_back_to_the_config_defaults() {
+        let config = config(&[]).unwrap();
+
+        // Also stated in bindings/python/risearch/_api.py.
+        assert_eq!(config.params, ParamSet::T04);
+        assert_eq!(config.params_file, None);
+        assert_eq!(config.temperature, 37);
+    }
+
+    #[test]
+    fn every_set_has_the_same_name_here_and_in_the_library() {
+        for set in ParamSet::ALL {
+            assert_eq!(config(&["-P", set.name()]).unwrap().params, set);
+        }
     }
 
     #[rstest]
-    #[case::missing_file(&["--params-file", "missing.tsv"], ErrorKind::ValueValidation)]
-    #[case::params_and_file(&["--params", "t04", "--params-file", "Cargo.toml"], ErrorKind::ArgumentConflict)]
+    #[case::missing_file(&["--params-file", "missing.toml"], ErrorKind::ValueValidation)]
+    #[case::unknown_set(&["--params", "s95"], ErrorKind::InvalidValue)]
     fn invalid_selections_are_rejected(#[case] args: &[&str], #[case] kind: ErrorKind) {
-        assert_eq!(dsm_id(args).unwrap_err().kind(), kind);
+        assert_eq!(config(args).unwrap_err().kind(), kind);
     }
 }

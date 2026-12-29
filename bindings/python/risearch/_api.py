@@ -64,9 +64,10 @@ def search(
     mismatch_prefix: int = 1,
     mismatch_suffix: int = 1,
     seed_wobble: bool = False,
-    matrix: str | PathLike[str] = "t04",
+    params: str = "t04",
+    params_file: str | PathLike[str] | None = None,
     penalty: float = 0.0,
-    temperature: int | None = None,
+    temperature: int = 37,
     max_extension: int = 20,
     seed_energy: float = 0.0,
     no_max_prune: bool = False,
@@ -97,16 +98,17 @@ def search(
         Matches required at the 5' and 3' end of a mismatched seed.
     seed_wobble
         Allow G-U pairs inside seeds.
-    matrix
-        Energy model id (``t04``, ``slh04``, ``s95-rna-dna``, ``s95-dna-rna``)
-        or path to a custom table.
+    params
+        Bundled energy parameter set: ``t04``, ``slh04``, ``s95-rna-dna`` or
+        ``s95-dna-rna``.
+    params_file
+        File with energies to use in place of those in ``params``.
     penalty
         kcal/mol added for every nucleotide of the duplex, seed included; part
         of the reported energy. A rough stand-in for the cost of unfolding both
         RNAs, so leave it at 0 if you add accessibility energies yourself.
     temperature
-        Temperature in °C, 0 to 50; ``None`` means 37. A custom table ignores
-        it and logs a warning.
+        Temperature in °C, 0 to 50.
     max_extension
         Extend at most this many nucleotides on each side of the seed; ``-1``
         extends over the whole query.
@@ -132,10 +134,10 @@ def search(
     ValueError
         Invalid options, including ``threads`` below 1; an empty query list;
         query input that cannot be searched (unparsable FASTA/FASTQ, empty or
-        duplicate IDs, files whose sequences are all empty); an energy model
-        that cannot be loaded.
+        duplicate IDs, files whose sequences are all empty); a mistake in
+        ``params_file``.
     FileNotFoundError, PermissionError, OSError
-        A query file that is missing or cannot be read.
+        A query or parameter file that is missing or cannot be read.
     RuntimeError
         The worker threads cannot be started.
 
@@ -175,7 +177,8 @@ def search(
         mismatch_prefix=mismatch_prefix,
         mismatch_suffix=mismatch_suffix,
         seed_wobble=seed_wobble,
-        matrix=matrix,
+        params=params,
+        params_file=params_file,
         penalty=penalty,
         temperature=temperature,
         max_extension=max_extension,

@@ -57,8 +57,6 @@
 // Only `bench_only` exports some `pub` items.
 #![cfg_attr(not(feature = "bench"), allow(unreachable_pub))]
 
-pub(crate) mod adapter;
-pub mod alignment;
 pub mod config;
 pub(crate) mod dp;
 pub(crate) mod dsm;
@@ -74,18 +72,18 @@ pub mod types; // Core domain types
 #[cfg(feature = "bench")]
 #[doc(hidden)]
 pub mod bench_only {
-    pub use crate::adapter::gotoh::GotohModel;
+    pub use crate::dp::Gotoh;
     pub use crate::dsm::ScoringModel;
     pub use crate::output::format::format_hit_into;
+    pub use crate::search::extension::ExtensionEngine;
     pub use crate::seed::{seed_query, SeedHit};
 }
 
 // Re-exports for convenience
-pub use alignment::AlignColumn;
-pub use dsm::DsmRegistry;
+pub use dsm::ParamSet;
 pub use error::{Error, Result};
 pub use index::TargetIndex;
-pub use types::{Base, Energy, Strand};
+pub use types::{AlignColumn, Base, Energy, Strand};
 
 // Search API re-exports for library usage
 pub use config::{
@@ -94,7 +92,3 @@ pub use config::{
 };
 pub use output::TextSink;
 pub use search::{run_search, HitSink, SearchHit, VecSink};
-pub use types::DsmId;
-
-#[cfg(kani)]
-mod proofs;

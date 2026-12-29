@@ -48,7 +48,7 @@ Pinning the level to minor runs the breaking-change lints and skips the additive
 There is no `--locked`; the tool has no such flag and builds both sides through manifests it generates itself.
 
 The gate covers only the documented tier.
-Engine internals under `dp`, `dsm`, `seed` and `adapter` are private modules, so they are free to change without tripping this job.
+Engine internals under `dp`, `dsm` and `seed` are private modules, so they are free to change without tripping this job.
 Bench targets compile as separate crates, so the internals they measure are re-exported from `bench_only`, which exists only with the `bench` feature and carries no stability guarantee.
 To land an intentional breaking change, apply the `semver-breaking` label to the pull request, which skips the job and leaves the decision recorded on the PR.
 Breaking changes are expected while the crate is in alpha, so the job exists to force that decision to be explicit rather than to forbid it.
@@ -96,6 +96,5 @@ The test matrix also executes the complete Rust suite with `--release` on both p
 A separate Ubuntu job runs tests with `openmp` enabled and a bounded OpenMP worker count.
 The Python lane builds the CLI before comparing its rows against Arrow binding results.
 
-`verification.yml` compiles Kani harnesses on relevant PRs, runs generated correctness, Miri, native AddressSanitizer and bounded proofs on scheduled/manual runs, and produces coverage only on manual dispatch.
-Miri selections fail if a named test does not exist.
+`verification.yml` compiles Kani harnesses on relevant PRs, runs generated correctness, native AddressSanitizer and bounded proofs on scheduled/manual runs, and produces coverage only on manual dispatch.
 These jobs add no mutation campaign.

@@ -8,11 +8,11 @@
 //! enforces are the constants below.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::PathBuf;
 
-use crate::dsm::DsmRegistry;
+use crate::dsm::ParamSet;
 use crate::error::{Error, Result};
-use crate::types::{DsmId, Energy};
+use crate::types::Energy;
 
 // `Default` implementations below own frontend default policy. Keep constants
 // here only for effective fallbacks and shared validity bounds or sentinels.
@@ -222,8 +222,10 @@ impl SeedConfig {
 /// Global scoring model shared by seed scoring and DP extension.
 #[derive(Debug, Clone)]
 pub struct ScoreConfig {
-    /// Which bundled dinucleotide stacking model to score with.
-    pub dsm_id: DsmId,
+    /// Which bundled energies to score with.
+    pub params: ParamSet,
+    /// Parameter file with energies to use in place of those in `params`.
+    pub params_file: Option<PathBuf>,
     /// Penalty per duplex nucleotide, seed included, added to the reported binding energy.
     pub penalty: Energy,
     /// Temperature in °C the model is evaluated at.
@@ -233,7 +235,8 @@ pub struct ScoreConfig {
 impl Default for ScoreConfig {
     fn default() -> Self {
         Self {
-            dsm_id: DsmId::from("t04"),
+            params: ParamSet::default(),
+            params_file: None,
             penalty: Energy::default(),
             temperature: 37,
         }
@@ -241,28 +244,8 @@ impl Default for ScoreConfig {
 }
 
 impl ScoreConfig {
-    /// Build a scoring config. `None` takes the default temperature; an explicit
-    /// one is kept, with a warning when `dsm_id` is a user TSV table, which is
-    /// used as-is.
-    pub fn new(dsm_id: DsmId, penalty: Energy, temperature: Option<i32>) -> Self {
-        let custom = !DsmRegistry::all_names().contains(&dsm_id.0.as_str())
-            && Path::new(&dsm_id.0).is_file();
-        if temperature.is_some() && custom {
-            log::warn!(
-                "temperature has no effect on the custom energy parameter file '{dsm_id}'; it is used as-is."
-            );
-        }
-        ScoreConfig {
-            dsm_id,
-            penalty,
-            temperature: temperature.unwrap_or(Self::default().temperature),
-        }
-    }
-
-    /// Check the model id resolves and the penalty and temperature are in range.
+    /// Check the penalty and temperature are in range.
     pub fn validate(&self) -> Result<()> {
-        DsmRegistry::parse_id(self.dsm_id.0.as_str())?;
-
         let penalty = self.penalty.to_kcal();
         if !(MIN_PENALTY_KCAL..=MAX_PENALTY_KCAL).contains(&penalty) {
             return Err(Error::Config(format!(

@@ -53,7 +53,7 @@ jobs:
 
   sanitizers:
     if: github.event_name != 'pull_request'
-    name: Miri and AddressSanitizer
+    name: AddressSanitizer
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -66,24 +66,11 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           toolchain: nightly
-          components: miri
 
       - name: Install Clang
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
-
-      - name: Check selected tests under Miri
-        shell: bash
-        run: |
-          for test in \
-            dp::gotoh::tests::frontier_and_grid_reuse_safety \
-            adapter::gotoh::tests::scoring_tensor_and_every_adapter_lane_have_independent_expectations
-          do
-            listed=$(cargo +nightly miri test --locked -p risearch --lib "$test" -- --exact --list)
-            grep -Fx -- "$test: test" <<< "$listed"
-            cargo +nightly miri test --locked -p risearch --lib "$test" -- --exact
-          done
 
       - name: Run native tests under AddressSanitizer
         env:

@@ -1,6 +1,6 @@
 //! Application entry point - handles CLI dispatch and orchestration.
 
-use std::io;
+use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -20,6 +20,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Index(cmd) => cmd_index(&cmd.input, &cmd.output, cli.jobs),
         Commands::Search(cmd) => cmd_search(cmd),
+        Commands::Params { params } => Ok(io::stdout().write_all(params.text().as_bytes())?),
     }
 }
 

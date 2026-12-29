@@ -5,11 +5,10 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use risearch::alignment::AlignColumn;
 use risearch::bench_only::format_hit_into;
 use risearch::config::OutputFormat;
 use risearch::search::SearchHit;
-use risearch::types::{Base, Energy, Strand};
+use risearch::types::{AlignColumn, Base, Energy, Strand};
 
 fn setup_hit() -> SearchHit {
     let query = [Base::U, Base::G, Base::C, Base::U, Base::G, Base::C];

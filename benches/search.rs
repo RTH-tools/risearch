@@ -12,7 +12,7 @@ use rayon::ThreadPoolBuilder;
 use risearch::bench_only::seed_query;
 use risearch::config::{ExtendConfig, FilterConfig, ScoreConfig, SearchConfig, SeedConfig};
 use risearch::search::run_search;
-use risearch::types::{Base, DsmId};
+use risearch::types::Base;
 use risearch::Energy;
 use risearch::TargetIndex;
 use risearch::VecSink;
@@ -97,11 +97,7 @@ fn build_production_dataset(
 fn make_search_config(seed_config: &SeedConfig) -> SearchConfig {
     SearchConfig {
         seed: seed_config.clone(),
-        score: ScoreConfig {
-            dsm_id: DsmId::from("t04"),
-            penalty: Energy::from_kcal(0.0),
-            temperature: 37,
-        },
+        score: ScoreConfig::default(),
         extend: ExtendConfig {
             max_extension: 20,
             build_alignment: false,
@@ -162,7 +158,7 @@ fn bench_search_prod_shaped_pipeline(c: &mut Criterion) {
     pool.install(|| run_search(&dataset.queries, &dataset.targets, &hit_args, &setup_sink))
         .expect("run setup search");
     let retained = setup_sink.into_hits().len();
-    assert_eq!(retained, 110_721, "retained-hit workload changed");
+    assert_eq!(retained, 110_926, "retained-hit workload changed");
 
     let case = "10q_x_2x50k";
     group.throughput(Throughput::Elements(seed_total as u64));

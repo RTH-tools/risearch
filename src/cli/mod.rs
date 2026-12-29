@@ -3,6 +3,7 @@ pub(crate) mod args;
 
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Parser, Subcommand};
+use risearch::ParamSet;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -98,6 +99,14 @@ pub(crate) enum Commands {
         after_long_help = examples(SEARCH_EXAMPLES)
     )]
     Search(SearchArgs),
+
+    /// Print a bundled energy parameter set, as a start for your own --params-file
+    #[command(arg_required_else_help = true)]
+    Params {
+        /// Parameter set to print
+        #[arg(value_name = "NAME", value_enum)]
+        params: ParamSet,
+    },
 }
 
 #[cfg(test)]

@@ -1,9 +1,8 @@
 use std::io::Write;
 
-use crate::alignment::AlignColumn;
 use crate::config::OutputFormat;
 use crate::search::SearchHit;
-use crate::types::Base;
+use crate::types::{AlignColumn, Base};
 
 pub(super) const BINDING_SITE_FLANK_LEN: usize = 20;
 

@@ -1,8 +1,6 @@
 use clap::ValueEnum;
 use log::warn;
 use risearch::config::OutputFormat;
-use risearch::types::DsmId;
-use risearch::DsmRegistry;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -91,10 +89,6 @@ fn parse_legacy_format(s: &str) -> Result<OutputFormat, String> {
     }
 }
 
-fn parse_matrix(s: &str) -> Result<DsmId, String> {
-    DsmRegistry::parse_id(s).map_err(|e| e.to_string())
-}
-
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct LegacyArgs {
     /// DEPRECATED: legacy alias for -t/--target
@@ -153,11 +147,10 @@ pub(crate) struct LegacyArgs {
         short = 'z',
         long = "matrix",
         value_name = "MATRIX",
-        value_parser = parse_matrix,
-        conflicts_with_all = ["dsm_id", "params_file"],
+        conflicts_with_all = ["params", "params_file"],
         hide = true
     )]
-    matrix_legacy: Option<DsmId>,
+    matrix_legacy: Option<String>,
 }
 
 impl SearchArgs {
@@ -207,14 +200,15 @@ impl SearchArgs {
             self.seed.mismatch_suffix = m.min_suffix_matches;
         }
 
-        if let Some(id) = legacy.matrix_legacy {
-            let flag = if DsmRegistry::all_names().contains(&id.0.as_str()) {
+        if let Some(matrix) = legacy.matrix_legacy {
+            let flag = if let Ok(params) = matrix.parse() {
+                self.score.params = params;
                 "-P/--params"
             } else {
+                self.score.params_file = Some(PathBuf::from(&matrix));
                 "--params-file"
             };
-            warn!("Legacy -z/--matrix is deprecated and will be removed in a future release; use {flag} {id}.");
-            self.score.dsm_id = id;
+            warn!("Legacy -z/--matrix is deprecated and will be removed in a future release; use {flag} {matrix}.");
         }
 
         if let Some(target) = legacy.legacy_target {
@@ -232,7 +226,8 @@ mod tests {
     use crate::cli::{Cli, Commands};
     use clap::error::ErrorKind;
     use clap::Parser;
-    use risearch::config::{OutputConfig, ScoreConfig, SeedConfig};
+    use risearch::config::{OutputConfig, SeedConfig};
+    use risearch::ParamSet;
     use rstest::rstest;
     use std::path::Path;
 
@@ -334,25 +329,25 @@ mod tests {
         );
     }
 
-    fn dsm_id(args: &[&str]) -> Result<DsmId, clap::Error> {
-        let args = parse(&[&["-t", "t.idx"][..], args].concat())?;
-        Ok(ScoreConfig::from(args.resolve_legacy().score).dsm_id)
-    }
-
     #[rstest]
-    #[case::legacy_name(&["-z", "slh04"], "slh04")]
-    #[case::legacy_file(&["-z", "Cargo.toml"], "Cargo.toml")]
-    fn selected_set_reaches_the_config(#[case] args: &[&str], #[case] expected: &str) {
-        assert_eq!(dsm_id(args).unwrap(), DsmId::from(expected));
+    #[case::name("slh04", ParamSet::Slh04, None)]
+    #[case::file("Cargo.toml", ParamSet::T04, Some("Cargo.toml"))]
+    fn legacy_matrix_is_a_set_or_a_file(
+        #[case] matrix: &str,
+        #[case] params: ParamSet,
+        #[case] params_file: Option<&str>,
+    ) {
+        let args = parse(&["-t", "t.idx", "-z", matrix]).unwrap();
+        let score = args.resolve_legacy().score;
+        assert_eq!(score.params, params);
+        assert_eq!(score.params_file, params_file.map(PathBuf::from));
     }
 
     #[rstest]
     #[case::legacy_and_params(&["-z", "t04", "--params", "slh04"])]
     #[case::legacy_and_file(&["-z", "t04", "--params-file", "Cargo.toml"])]
     fn invalid_selections_are_rejected(#[case] args: &[&str]) {
-        assert_eq!(
-            dsm_id(args).unwrap_err().kind(),
-            ErrorKind::ArgumentConflict
-        );
+        let error = parse(&[&["-t", "t.idx"][..], args].concat()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
     }
 }

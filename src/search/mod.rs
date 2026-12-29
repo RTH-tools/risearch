@@ -5,7 +5,7 @@
 //! above `delta_g`, keeps the best hit per bounding box (unless
 //! `no_dedup` is set), and passes the query's hits to a [`HitSink`].
 
-mod extension;
+pub(crate) mod extension;
 #[cfg(test)]
 mod metamorphic_tests;
 #[cfg(test)]
@@ -20,13 +20,12 @@ use rayon::prelude::*;
 
 use self::extension::ExtensionEngine;
 pub use self::extension::MAX_EXTENSION;
-use crate::alignment::AlignColumn;
 use crate::config::SearchConfig;
 use crate::dsm::ScoringModel;
 use crate::error::{Error, Result};
 use crate::index::TargetIndex;
 use crate::seed::seed_query;
-use crate::types::{Base, Energy, Strand};
+use crate::types::{AlignColumn, Base, Energy, Strand};
 
 /// One accepted interaction between a query span and a target span.
 ///
@@ -52,7 +51,7 @@ pub struct SearchHit {
     pub strand: Strand,
     /// Free energy of the duplex.
     pub energy: Energy,
-    // Boxed slice keeps SearchHit at 64 bytes on 64-bit targets.
+    // Boxed slice drops Vec's capacity word so SearchHit stays cache-line sized (64 B on 64-bit).
     /// Resolved duplex columns, or `None` if traceback was disabled.
     pub alignment: Option<Box<[AlignColumn]>>,
 }
@@ -125,9 +124,9 @@ pub fn run_search(
     opts.validate()?;
     validate_queries(queries, opts)?;
     let model = ScoringModel::load(
-        &opts.score.dsm_id,
+        opts.score.params,
+        opts.score.params_file.as_deref(),
         opts.score.temperature,
-        opts.score.penalty,
     )?;
 
     info!(
@@ -205,7 +204,7 @@ impl<'a> SearchWorker<'a> {
     fn new(opts: &'a SearchConfig, model: &'a ScoringModel) -> Self {
         Self {
             opts,
-            extension: ExtensionEngine::new(opts.extend.limit(), model),
+            extension: ExtensionEngine::new(opts.extend.limit(), model, opts.score.penalty),
             dedup: HashMap::new(),
         }
     }
@@ -228,7 +227,7 @@ impl<'a> SearchWorker<'a> {
                 return;
             }
 
-            let mut make_hit = || {
+            let make_hit = || {
                 let alignment = opts
                     .extend
                     .build_alignment
@@ -282,7 +281,6 @@ mod tests {
         agreement_config, collision_config, config, records, search, QUERIES, TARGETS,
     };
     use super::*;
-    use crate::types::DsmId;
     use rstest::rstest;
 
     #[test]
@@ -436,28 +434,47 @@ mod tests {
         assert_eq!(kept, min_energy, "each box must keep its minimum energy");
     }
 
-    /// Two seeds reach this box with exactly the same energy. The first one found
-    /// takes the route `PPUTWUPUWUPWW`, so keeping it would fail here.
+    /// Two seeds flanking this 3×4 `GAG/GAAG` internal loop keep both stabilizing `G·G`
+    /// closings (`CG/GG` and `GG/GC`) and place the target bulge strictly inside,
+    /// yielding two alignments with identical step multisets (closing, extension,
+    /// `2 × asymmetry.target`, closing). Dedup must keep the least alignment
+    /// (`PPPPUUTUPPPP < PPPPUTUUPPPP`).
     #[test]
     fn an_exact_tie_keeps_the_least_alignment() {
-        let config = config(|c| {
+        let dedup_config = config(|c| {
             c.seed.seed_length = Some(4);
-            c.seed.seed_wobble = true;
-            c.seed.max_mismatches = 2;
             c.filter.delta_g = Energy::from_kcal(0.0);
         });
-        let target = "GGGGGGGGGGGGCCCCCCCCCCCCGGGGGGCCCCCC";
-        let hits = search_pair("GGAUGCAUGCUU", target, &config).unwrap();
-
-        let tied: Vec<_> = hits
+        let raw_config = config(|c| {
+            c.seed.seed_length = Some(4);
+            c.filter.delta_g = Energy::from_kcal(0.0);
+            c.filter.no_dedup = true;
+        });
+        let raw = search_pair("CCACGAGGAAC", "GUUCGAAGGUGG", &raw_config).unwrap();
+        let best_energy = raw.iter().map(|h| h.energy).min().unwrap();
+        let tied: Vec<String> = raw
             .iter()
-            .filter(|hit| (hit.strand, hit.target_range.clone()) == (Strand::Forward, 1..14))
-            .filter(|hit| hit.query_range == (0..12))
+            .filter(|h| h.energy == best_energy)
+            .map(|h| {
+                h.alignment
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.code())
+                    .collect()
+            })
             .collect();
-        assert_eq!(tied.len(), 1, "dedup must keep one hit per box");
-        let kept = tied[0].alignment.as_ref().unwrap();
+        assert!(
+            tied.contains(&"PPPPUUTUPPPP".to_string())
+                && tied.contains(&"PPPPUTUUPPPP".to_string()),
+            "expected an exact energy tie between both placements, got {tied:?}"
+        );
+
+        let hits = search_pair("CCACGAGGAAC", "GUUCGAAGGUGG", &dedup_config).unwrap();
+        assert_eq!(hits.len(), 1, "dedup must keep one hit per box");
+        let kept = hits[0].alignment.as_ref().unwrap();
         let kept: String = kept.iter().map(|column| column.code()).collect();
-        assert_eq!(kept, "PPUWUPUTWUPWW");
+        assert_eq!(kept, "PPPPUUTUPPPP");
     }
 
     /// The deduped set must be stable across runs. Raw-hit comparisons cannot
@@ -636,30 +653,43 @@ mod tests {
     #[cfg(not(miri))]
     mod generated {
         use super::*;
-        use crate::dsm::DsmRegistry;
+        use crate::dsm::ParamSet;
         use proptest::prelude::*;
 
-        /// Adds up each alignment from the raw table and charges every base once.
+        /// Adds up each alignment from the raw model and charges every base once.
         fn assert_energies_add_up(hits: &[SearchHit], config: &SearchConfig) {
+            use AlignColumn::{Pair, QueryBulge, TargetBulge};
+
             let score = &config.score;
-            let (init, table) = DsmRegistry::load(&score.dsm_id, score.temperature).unwrap();
-            let rank = |base: Option<Base>| base.map_or(0, Base::as_usize);
+            let model = ScoringModel::load(score.params, None, score.temperature).unwrap();
             for hit in hits {
                 let alignment = hit.alignment.as_ref().unwrap();
-                let mut columns = vec![(0, 0)];
-                columns.extend(
-                    alignment
-                        .iter()
-                        .map(|c| (rank(c.query()), rank(c.target()))),
-                );
-                columns.push((0, 0));
-
-                let stacking = columns
-                    .windows(2)
-                    .map(|step| table[step[0].0][step[1].0][step[0].1][step[1].1])
-                    .sum();
+                let Pair(q0, t0) = alignment[0] else {
+                    panic!("alignment must start with a pair: {hit:?}");
+                };
+                let Pair(qn, tn) = *alignment.last().unwrap() else {
+                    panic!("alignment must end with a pair: {hit:?}");
+                };
+                let mut total = model.terminal_pair[q0 as usize][t0 as usize]
+                    + model.terminal_pair[qn as usize][tn as usize];
+                for step in alignment.windows(2) {
+                    total += match (step[0], step[1]) {
+                        (Pair(q1, t1), Pair(q2, t2)) => {
+                            model.pair_step[q1 as usize][q2 as usize][t1 as usize][t2 as usize]
+                        }
+                        (Pair(q, t), QueryBulge(_)) | (QueryBulge(_), Pair(q, t)) => {
+                            model.bulge_query_edge[q as usize][t as usize]
+                        }
+                        (Pair(q, t), TargetBulge(_)) | (TargetBulge(_), Pair(q, t)) => {
+                            model.bulge_target_edge[q as usize][t as usize]
+                        }
+                        (QueryBulge(_), QueryBulge(_)) => model.bulge_query_ext,
+                        (TargetBulge(_), TargetBulge(_)) => model.bulge_target_ext,
+                        other => panic!("unreachable transition {other:?}"),
+                    };
+                }
                 let bases = hit.query_range.len() + hit.target_range.len();
-                let expected = init + Energy(stacking) + score.penalty * bases;
+                let expected = model.initiation + Energy(total) + score.penalty * bases;
                 assert_eq!(hit.energy, expected, "{hit:?}");
             }
         }
@@ -699,8 +729,7 @@ mod tests {
                     config.seed.seed_start = Some(start as i64 + 1);
                     config.seed.seed_end = Some((start + length) as i64);
                 }
-                let names = ["t04", "slh04", "s95-rna-dna", "s95-dna-rna"];
-                config.score.dsm_id = DsmId::from(names[model]);
+                config.score.params = ParamSet::ALL[model];
                 config.score.temperature = [0, 12, 25, 31, 37, 40, 42, 46, 50][temp];
                 config.score.penalty = Energy(penalty);
                 config.extend.max_extension = window;

@@ -16,7 +16,7 @@ pub enum Error {
     #[error("{0}")]
     Index(String),
 
-    /// A bundled energy model that could not be selected or parsed.
+    /// An energy parameter file that could not be parsed.
     #[error("{0}")]
     Dsm(String),
 

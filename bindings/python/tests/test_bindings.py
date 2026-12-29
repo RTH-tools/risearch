@@ -6,7 +6,6 @@ Requires the extension to be built first:
 
 import gzip
 import inspect
-import logging
 import os
 import subprocess
 from pathlib import Path
@@ -465,14 +464,16 @@ def test_python_search_matches_cli_minimal_fixture(tmp_path):
     assert sorted(cli_rows) == sorted(python_rows)
 
 
-def test_invalid_matrix_raises(store, caplog):
-    """An unknown id fails validation without first being warned about as a table."""
-    with (
-        caplog.at_level(logging.WARNING, logger="risearch"),
-        pytest.raises(ValueError, match="unknown energy parameter set"),
-    ):
-        risearch.search(QUERY_FA, store, matrix="t05", temperature=50)
-    assert not [r for r in caplog.records if "temperature" in r.getMessage()]
+def test_unknown_params_raise(store):
+    with pytest.raises(ValueError, match="unknown energy parameter set 't05'"):
+        risearch.search(QUERY_FA, store, params="t05")
+
+
+def test_params_file_mistake_raises(store, tmp_path):
+    custom = tmp_path / "custom.toml"
+    custom.write_text('[stack]\n"AA/UU" = { dG37 = "low" }\n')
+    with pytest.raises(ValueError, match=r"custom\.toml: TOML parse error at line 2"):
+        risearch.search(QUERY_FA, store, params_file=custom)
 
 
 def test_excessive_max_extension_raises(store):
@@ -524,8 +525,9 @@ def test_documented_defaults_are_pinned():
     assert public["penalty"].default == 0.0
     assert public["seed_wobble"].default is False
     assert public["max_extension"].default == 20
-    assert public["temperature"].default is None
-    assert public["matrix"].default == "t04"
+    assert public["temperature"].default == 37
+    assert public["params"].default == "t04"
+    assert public["params_file"].default is None
     assert public["mismatch_prefix"].default == 1
     assert public["mismatch_suffix"].default == 1
 
@@ -541,18 +543,16 @@ def test_native_search_is_callable_with_every_kwarg(store):
     assert pl.DataFrame(result).height > 0
 
 
-def test_explicit_temperature_with_custom_table_warns(store, tmp_path, caplog):
-    """`temperature` cannot apply to a user TSV; saying it anyway is flagged once."""
-    tsv = tmp_path / "custom.tsv"
-    tsv.write_text(
-        "q1\tq2\tt1\tt2\tdelta_g_kcal_per_mol\n-\t-\t-\t-\t4.1\nG\tG\tC\tC\t-3.3\n"
+def test_params_file_replaces_only_its_own_energies(store, tmp_path):
+    """Initiation is charged once, so raising it by 1 raises every hit by 1."""
+    custom = tmp_path / "custom.toml"
+    custom.write_text("initiation = { dG37 = 5.1 }\n")
+    bundled = risearch.search(QUERY_FA, store, energy_threshold=-20)
+    raised = risearch.search(QUERY_FA, store, params_file=custom, energy_threshold=-19)
+    assert bundled.height > 0
+    assert raised["energy"].sort().to_list() == pytest.approx(
+        [energy + 1 for energy in bundled["energy"].sort()]
     )
-    # pyo3-log caches the "risearch" level at first use; no test may raise it.
-    with caplog.at_level(logging.WARNING, logger="risearch"):
-        risearch.search(QUERY_FA, store, matrix=tsv)
-        assert not [r for r in caplog.records if "temperature" in r.getMessage()]
-        risearch.search(QUERY_FA, store, matrix=tsv, temperature=50)
-        assert len([r for r in caplog.records if "temperature" in r.getMessage()]) == 1
 
 
 # ---------------------------------------------------------------------------

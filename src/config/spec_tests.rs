@@ -3,7 +3,8 @@ mod tests {
     use crate::config::{
         ExtendConfig, OutputFormat, ScoreConfig, SearchConfig, SeedConfig, DEFAULT_SEED_LEN,
     };
-    use crate::types::{DsmId, Energy};
+    use crate::types::Energy;
+    use crate::ParamSet;
 
     #[test]
     fn defaults_are_the_canonical_frontend_defaults() {
@@ -15,7 +16,8 @@ mod tests {
         assert_eq!(cfg.seed.max_mismatches, 0);
         assert_eq!(cfg.seed.min_prefix_matches, 1);
         assert_eq!(cfg.seed.min_suffix_matches, 1);
-        assert_eq!(cfg.score.dsm_id, DsmId::from("t04"));
+        assert_eq!(cfg.score.params, ParamSet::T04);
+        assert_eq!(cfg.score.params_file, None);
         assert_eq!(cfg.score.penalty, Energy::default());
         assert_eq!(cfg.score.temperature, 37);
         assert_eq!(cfg.extend.max_extension, 20);
@@ -186,16 +188,6 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("temperature"));
-
-        let cfg = ScoreConfig {
-            dsm_id: DsmId::from("not-a-dsm"),
-            ..Default::default()
-        };
-        assert!(cfg
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("unknown energy parameter set"));
     }
 
     #[test]
