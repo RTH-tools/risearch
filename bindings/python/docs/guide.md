@@ -1,44 +1,51 @@
 # Guide
 
-## Energy models
+## Energy parameters
 
-`search(matrix=...)` picks the nearest-neighbour energy model that scores each duplex.
+`search(params=...)` picks the nearest-neighbour energies that score each duplex.
 
-| `matrix` | Parameters | Query / target |
+| `params` | Parameters | Query / target |
 | --- | --- | --- |
 | `t04` | Turner 2004 | RNA / RNA |
 | `slh04` | SantaLucia and Hicks 2004 | DNA / DNA |
 | `s95-rna-dna` | Sugimoto 1995 | RNA / DNA |
 | `s95-dna-rna` | Sugimoto 1995 | DNA / RNA |
 
-Each model ships tables for 0, 25, 37, 42 and 50 °C.
-Temperatures between those are interpolated; temperatures outside 0 to 50 °C are rejected.
+Each set holds free energies at 37 °C and enthalpies, from which the energies at any `temperature` between 0 and 50 °C follow.
 
-### Custom energy tables
+### Custom energies
 
-`matrix` also accepts a path to a tab-separated file with this header:
+`params_file` takes a TOML file.
+Its energies replace those of the chosen set, and every entry it omits keeps its bundled energy.
+The command line tool prints a bundled set in the same schema with `risearch params t04`, which starts like this:
 
-```text
-q1	q2	t1	t2	delta_g_kcal_per_mol
+```toml
+initiation = { dG37 = 4.1000, dH = 3.6000 }
+
+[stack]
+"AA/UU" = { dG37 = -0.9000, dH = -6.8000 }
+"AC/UG" = { dG37 = -2.2000, dH = -11.4000 }
 ```
 
-Each row gives the stacking free energy of two adjacent base pairs, `q1` with `t1` and `q2` with `t2`:
+Every sequence key is directed — query bases 5' to 3', a slash, and target bases 3' to 5' (`T` and `U` are accepted interchangeably).
+For example, `"AC/UG"` is the query 5'-AC-3' on the target 3'-UG-5', which reads `GU` in the target's FASTA file.
+`dG37` is the free energy at 37 °C and `dH` the enthalpy, both in kcal/mol; negative is favourable.
+You can leave out `dH` if you only search at 37 °C.
 
-```text
-query   5'─ q1 ─ q2 ─ 3'
-             |    |
-target  3'─ t1 ─ t2 ─ 5'
-```
+| Section / key | Meaning | Example key |
+| --- | --- | --- |
+| `initiation` | Cost of joining two strands, added once per duplex | — |
+| `[stack]` | Nearest-neighbor base-pair stack (36 entries) | `"AC/UG"` |
+| `[terminal_pair]` | Helix-end base-pair penalty (6 entries) | `"A/U"` |
+| `[internal_loop]` | Every further mismatch in an internal loop | `extension` |
+| `[internal_loop.asymmetry]` | Step from a mismatch to extra bases on one strand | `query`, `target` |
+| `[internal_loop.closing]` | Closing pair next to an internal-loop mismatch (120 entries) | `"AA/UC"` |
+| `[bulge.extension]` | Every further base of a bulge | `query`, `target` |
+| `[bulge.closing.query]` | Closing pair next to a query bulge (6 entries) | `"A/U"` |
+| `[bulge.closing.target]` | Closing pair next to a target bulge (6 entries) | `"A/U"` |
 
-The query dinucleotide is read 5' to 3' and the target dinucleotide 3' to 5', so the target side appears reversed compared with its FASTA sequence.
-For example, the row `A C U G` scores the query 5'-AC-3' paired with the target 3'-UG-5', which reads GU in the target's FASTA file.
-Bases are `A C G U N`, and `-` stands for a gap.
-Energies are in kcal/mol; negative is favourable.
-
-Rows that are missing, or have a value of 20 or more, count as unobserved and score +20 kcal/mol.
-The row `- - - -` is required and holds the initiation energy: the cost of joining the two strands, added once per duplex (4.1 for RNA at 37 °C).
-Rows of the form `X - X -` and `- X - X` hold what each end of the duplex adds to that, such as the penalty for ending on an A-U pair.
-A custom table is used as-is at any temperature; passing `temperature` with one logs a warning.
+Every key applies strictly to the query/target orientation it names — there is no hidden strand-swapping.
+For symmetric RNA/RNA or DNA/DNA edits, update both orientations (e.g. both `"AC/UG"` and `"GU/CA"`).
 
 ## Logging
 
