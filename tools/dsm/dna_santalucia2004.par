@@ -1,25 +1,34 @@
 ## RNAfold parameter file v2.0
-/* Watson-Crick stacks, initiation and terminal A-T of SantaLucia & Hicks 2004; load on top of a full DNA set. */
+/* Watson-Crick stacks, initiation and terminal A-T of SantaLucia & Hicks 2004;
+   single G-T stacks of Allawi & SantaLucia 1997 (Biochemistry 36:10581-10594);
+   tandem G-T stacks, bulges and loops from ViennaRNA DNA_Mathews2004. */
 
 # stack
 /*  CG    GC    GT    TG    AT    TA    NN          */
-  -217  -184   -30   -50  -128  -145   -30    /* CG */
-  -184  -224   -60    10  -144  -130    10    /* GC */
-   -30   -60   120    70    10    30   120    /* GT */
-   -50    10    70    50    70    40    70    /* TG */
-  -128  -144    10    70   -88  -100    70    /* AT */
-  -145  -130    30    40  -100   -58    40    /* TA */
-   -30    10   120    70    70    40   120    /* NN */
+  -217  -184   -32   -47  -128  -145   -32    /* CG */
+  -184  -224   -59     7  -144  -130     7    /* GC */
+   -32   -59   120    70     7    34   120    /* GT */
+   -47     7    70    50    72    43    72    /* TG */
+  -128  -144     7    72   -88  -100    72    /* AT */
+  -145  -130    34    43  -100   -58    43    /* TA */
+   -32     7   120    72    72    43   120    /* NN */
 
 # stack_enthalpies
 /*  CG    GC    GT    TG    AT    TA    NN          */
- -1060  -800  -240  -430  -780  -850  -240    /* CG */
-  -800  -980  -240   430  -840  -820   430    /* GC */
-  -240  -240   500   800  -170   -90   800    /* GT */
-  -430   430   800  -670   340   -90   800    /* TG */
-  -780  -840  -170   370  -720  -760   370    /* AT */
-  -850  -820   -90   -90  -760  -720   -90    /* TA */
-  -240   430   800   800   340   -90   800    /* NN */
+ -1060  -800  -280  -410  -780  -850  -280    /* CG */
+  -800  -980  -440   330  -840  -820   330    /* GC */
+  -280  -440   500   800  -250  -130   800    /* GT */
+  -410   330   800  -670   100   -10   800    /* TG */
+  -780  -840  -250   100  -720  -760   100    /* AT */
+  -850  -820  -130   -10  -760  -720   -10    /* TA */
+  -280   330   800   800   100   -10   800    /* NN */
+
+# bulge_enthalpies
+/* SantaLucia & Hicks 2004: DNA bulge closure is purely entropic (dH = 0). */
+   INF     0     0     0     0     0     0     0     0     0
+     0     0     0     0     0     0     0     0     0     0
+     0     0     0     0     0     0     0     0     0     0
+     0
 
 # Misc
 /* initiation, terminal A-T: energy and enthalpy each */

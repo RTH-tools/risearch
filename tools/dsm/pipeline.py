@@ -1,434 +1,481 @@
 #!/usr/bin/env python3
+"""Fit loop/bulge energies to ViennaRNA and write the bundled TOML parameter files."""
+
+from __future__ import annotations
 
 import random
-from dataclasses import replace
-from functools import cache
-from itertools import product
+import tomllib
+from collections import Counter
+from collections.abc import Iterator
+from enum import Enum, StrEnum, auto
+from functools import partial
+from itertools import batched
 from multiprocessing import Pool
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import numpy as np
 import RNA
 import typer
-from loguru import logger
 from numpy.typing import NDArray
-from sklearn.linear_model import LinearRegression
 
-from dtypes import (
-    ALL_DSM_IDS,
-    COMPLEMENT_TABLES,
-    DSM_N,
-    RNA_ALPHABET,
-    SEED,
-    STRATEGIES,
-    Base,
-    ComplementStrategy,
-    DsmData,
-    DsmId,
-    DsmTable,
-    Duplex,
-    ParamSet,
-    StackIndex,
-    StructureChar,
-    TrainingStrategy,
+HERE = Path(__file__).parent
+TABLES = HERE.parents[1] / "src" / "dsm" / "tables"
+ABSOLUTE_ZERO = -273.15
+
+BASES = ("A", "C", "G", "U")
+PAIRS = (("A", "U"), ("C", "G"), ("G", "C"), ("G", "U"), ("U", "A"), ("U", "G"))
+PAIR_SET = frozenset(PAIRS)
+WATSON_CRICK = {"A": "U", "C": "G", "G": "C", "U": "A"}
+WOBBLE = {"A": "U", "C": "G", "G": "CU", "U": "AG"}
+
+
+class Section(StrEnum):
+    """TOML sections in output order."""
+
+    STACK = "stack"
+    TERMINAL_PAIR = "terminal_pair"
+    INTERNAL_LOOP = "internal_loop"
+    INTERNAL_LOOP_ASYMMETRY = "internal_loop.asymmetry"
+    INTERNAL_LOOP_CLOSING = "internal_loop.closing"
+    BULGE_EXTENSION = "bulge.extension"
+    BULGE_CLOSING_QUERY = "bulge.closing.query"
+    BULGE_CLOSING_TARGET = "bulge.closing.target"
+
+
+type Slot = tuple[Section, str]  # (section, key) using RNA alphabet (A, C, G, U)
+type Array = NDArray[np.float64]
+
+
+class Energy(NamedTuple):
+    """Free energy at 37 °C and enthalpy, in kcal/mol."""
+
+    dg37: float
+    dh: float
+
+
+class ParameterTable(NamedTuple):
+    """Top-level initiation energy plus directed TOML section entries."""
+
+    initiation: Energy
+    entries: dict[Slot, Energy]
+
+
+class ParamSet(StrEnum):
+    """A bundled parameter set to fit."""
+
+    T04 = auto()
+    SLH04 = auto()
+    S95 = auto()
+
+    @property
+    def description(self) -> str:
+        match self:
+            case ParamSet.T04:
+                return "Turner 2004, RNA/RNA"
+            case ParamSet.SLH04:
+                return "SantaLucia & Hicks 2004, DNA/DNA"
+            case ParamSet.S95:
+                return "Sugimoto 1995, RNA query / DNA target"
+
+    @property
+    def is_symmetric(self) -> bool:
+        """Whether 180-degree strand rotation is a physical symmetry during fitting."""
+        return self is not ParamSet.S95
+
+    @property
+    def strand_t_letter(self) -> tuple[str, str]:
+        """Letter used for uracil/thymine on (query, target) strands."""
+        match self:
+            case ParamSet.T04:
+                return ("U", "U")
+            case ParamSet.SLH04:
+                return ("T", "T")
+            case ParamSet.S95:
+                return ("U", "T")
+
+    def load_viennarna(self) -> None:
+        """Make ViennaRNA use this set. Takes effect once per process."""
+        match self:
+            case ParamSet.T04:
+                RNA.params_load_RNA_Turner2004()
+            case ParamSet.SLH04:
+                RNA.params_load_DNA_Mathews2004()
+                RNA.params_load_from_string(
+                    (HERE / "dna_santalucia2004.par").read_text()
+                )
+            case ParamSet.S95:
+                RNA.params_load_from_string(
+                    (HERE / "rna_dna_sugimoto1995.par").read_text()
+                )
+                RNA.update_fold_params()
+
+
+class ColumnKind(Enum):
+    PAIR = auto()
+    MISMATCH = auto()
+    QUERY_BULGE = auto()
+    TARGET_BULGE = auto()
+    OUTSIDE = auto()
+
+
+def column_kind(q: str, t: str) -> ColumnKind:
+    if q == "-" and t == "-":
+        return ColumnKind.OUTSIDE
+    if (q, t) in PAIR_SET:
+        return ColumnKind.PAIR
+    if t == "-":
+        return ColumnKind.QUERY_BULGE
+    if q == "-":
+        return ColumnKind.TARGET_BULGE
+    return ColumnKind.MISMATCH
+
+
+def transition_slot(q1: str, q2: str, t1: str, t2: str) -> Slot | None:
+    """Map one raw alignment transition to its directed TOML `(section, key)` slot."""
+    match column_kind(q1, t1), column_kind(q2, t2):
+        case ColumnKind.PAIR, ColumnKind.PAIR:
+            return (Section.STACK, f"{q1}{q2}/{t1}{t2}")
+        case ColumnKind.PAIR, ColumnKind.OUTSIDE:
+            return (Section.TERMINAL_PAIR, f"{q1}/{t1}")
+        case ColumnKind.OUTSIDE, ColumnKind.PAIR:
+            return (Section.TERMINAL_PAIR, f"{q2}/{t2}")
+        case (ColumnKind.PAIR, ColumnKind.MISMATCH) | (
+            ColumnKind.MISMATCH,
+            ColumnKind.PAIR,
+        ):
+            return (Section.INTERNAL_LOOP_CLOSING, f"{q1}{q2}/{t1}{t2}")
+        case ColumnKind.MISMATCH, ColumnKind.MISMATCH:
+            return (Section.INTERNAL_LOOP, "extension")
+        case (ColumnKind.MISMATCH, ColumnKind.QUERY_BULGE) | (
+            ColumnKind.QUERY_BULGE,
+            ColumnKind.MISMATCH,
+        ):
+            return (Section.INTERNAL_LOOP_ASYMMETRY, "query")
+        case (ColumnKind.MISMATCH, ColumnKind.TARGET_BULGE) | (
+            ColumnKind.TARGET_BULGE,
+            ColumnKind.MISMATCH,
+        ):
+            return (Section.INTERNAL_LOOP_ASYMMETRY, "target")
+        case ColumnKind.PAIR, ColumnKind.QUERY_BULGE:
+            return (Section.BULGE_CLOSING_QUERY, f"{q1}/{t1}")
+        case ColumnKind.QUERY_BULGE, ColumnKind.PAIR:
+            return (Section.BULGE_CLOSING_QUERY, f"{q2}/{t2}")
+        case ColumnKind.PAIR, ColumnKind.TARGET_BULGE:
+            return (Section.BULGE_CLOSING_TARGET, f"{q1}/{t1}")
+        case ColumnKind.TARGET_BULGE, ColumnKind.PAIR:
+            return (Section.BULGE_CLOSING_TARGET, f"{q2}/{t2}")
+        case ColumnKind.QUERY_BULGE, ColumnKind.QUERY_BULGE:
+            return (Section.BULGE_EXTENSION, "query")
+        case ColumnKind.TARGET_BULGE, ColumnKind.TARGET_BULGE:
+            return (Section.BULGE_EXTENSION, "target")
+        case _:
+            return None
+
+
+def swap_strands(slot: Slot) -> Slot:
+    """The same physical parameter read with query and target strands exchanged."""
+    section, key = slot
+    match section:
+        case Section.BULGE_CLOSING_QUERY:
+            section = Section.BULGE_CLOSING_TARGET
+        case Section.BULGE_CLOSING_TARGET:
+            section = Section.BULGE_CLOSING_QUERY
+        case _:
+            pass
+
+    if "/" in key:
+        q, t = key.split("/")
+        key = f"{t[::-1]}/{q[::-1]}"
+    elif key == "query":
+        key = "target"
+    elif key == "target":
+        key = "query"
+    return section, key
+
+
+def canonical_slot(slot: Slot, *, is_symmetric: bool) -> Slot:
+    return min(slot, swap_strands(slot)) if is_symmetric else slot
+
+
+# All 137 directed loop/bulge slots derived straight from `transition_slot`.
+FITTED_SLOTS: tuple[Slot, ...] = tuple(
+    sorted(
+        {
+            slot
+            for q1 in ("-", *BASES)
+            for q2 in ("-", *BASES)
+            for t1 in ("-", *BASES)
+            for t2 in ("-", *BASES)
+            if (slot := transition_slot(q1, q2, t1, t2)) is not None
+            and slot[0] not in (Section.STACK, Section.TERMINAL_PAIR)
+        }
+    )
 )
 
 
-def reverse_complement(
-    seq: str, strategy: ComplementStrategy = ComplementStrategy.STRICT
-) -> str:
-    """Reverse complement a sequence. WOBBLE strategy allows G-U pairing."""
-    table = COMPLEMENT_TABLES[strategy]
-    return "".join(random.choice(table[b]) for b in reversed(seq))
-
-
-def random_seq(length: int) -> str:
-    return "".join(random.choices(RNA_ALPHABET, k=length))
-
-
-_MIN_STACK_COUNT = 4
-_FLANK_OVERLAP = 4
-_FLANK_MIN = 10
-_FLANK_MAX = 20
-_G = Base.Gap
-
-
-def _val(s: StackIndex) -> tuple[int, ...]:
-    return tuple(6 if b is _G else b.value for b in s)
-
-
-def _regression_group(s: StackIndex, *, strand_symmetric: bool) -> object:
-    """Group stacks that share one regression coefficient.
-
-    Priority: strand canon → init pairs → WC-anchored → gap-diagonal → gap-normalized → raw.
-    """
-    if strand_symmetric:
-        s = min(s, (s[3], s[2], s[1], s[0]), key=_val)
-
-    i, j, k, l = s
-    cross = ((i, k), (j, l))
-    wc = [p for p in cross if p[0].pairs_with(p[1])]
-    gap = [p for p in cross if p == (_G, _G)]
-
-    if len(wc) == 1 and len(gap) == 1:
-        p = wc[0]
-        return ("init", min(p, p[::-1], key=lambda t: (t[0].value, t[1].value)))
-
-    if len(wc) == 1:
-        other = cross[1] if wc[0] is cross[0] else cross[0]
-        return (wc[0], other)
-
-    if s.count(_G) == 1:
-        diag = [((j, k), (i, l)), ((i, l), (j, k))]
-        for pair, ctx in diag:
-            if pair[0].pairs_with(pair[1]):
-                if strand_symmetric and ctx[0] is _G:
-                    ctx = ctx[::-1]
-                return (pair, ctx)
-        if j is _G:
-            s = (j, i, k, l)
-        elif l is _G:
-            s = (i, j, l, k)
-
-    return s
-
-
-def _build_table(strand_symmetric: bool) -> dict[StackIndex, StackIndex]:
-    """Precompute StackIndex → canonical representative for all 1296 stacks."""
-    table: dict[StackIndex, StackIndex] = {}
-    groups: dict[object, StackIndex] = {}
-    for stack in product(Base, Base, Base, Base):
-        rep = groups.setdefault(
-            _regression_group(stack, strand_symmetric=strand_symmetric), stack
-        )
-        table[stack] = rep
-    return table
-
-
-_CLASS_TABLE = {sym: _build_table(sym) for sym in (True, False)}
-
-
-def symmetry_class(key: StackIndex, *, strand_symmetric: bool = True) -> StackIndex:
-    """Map a stack to its canonical representative for regression feature pooling."""
-    return _CLASS_TABLE[strand_symmetric][key]
-
-
-# ---------------------------------------------------------------------------
-# Generation
-# ---------------------------------------------------------------------------
-
-
-def generate_duplex_pairs(
-    strategy: TrainingStrategy, temperature: float
-) -> list[Duplex]:
-    OV = _FLANK_OVERLAP
-    flank = strategy.flank
-    result: list[Duplex] = []
-    for x in range(1, strategy.n_samples + 1):
-        left = random_seq(random.randint(_FLANK_MIN, _FLANK_MAX))
-        right = random_seq(random.randint(_FLANK_MIN, _FLANK_MAX))
-        core = random_seq(strategy.core_size.sample())
-        core_rc = (
-            reverse_complement(core, strategy.complement)
-            if strategy.complement is not None
-            else random_seq(strategy.core_size.sample())
-        )
-
-        query = left + core + right
-        target = (
-            reverse_complement(right[-OV:], flank)
-            + reverse_complement(right[:-OV])
-            + core_rc
-            + reverse_complement(left[OV:])
-            + reverse_complement(left[:OV], flank)
-        )
-
-        result.append(Duplex(query, target, temperature, x))
-        result.append(Duplex(target, query, temperature, x))
-    return result
-
-
-_DNA_HELIX_PARAMS = Path(__file__).with_name("dna_santalucia2004.par")
-_HYBRID_PARAMS = Path(__file__).with_name("rna_dna_sugimoto1995.par")
-
-
-def _init_worker(dsm_id: DsmId, temperature: float) -> None:
-    """Per-process ViennaRNA setup: load the right energy parameter set."""
-    RNA.cvar.temperature = temperature
-    match dsm_id.params:
-        case ParamSet.HYBRID:
-            RNA.params_load_from_string(_HYBRID_PARAMS.read_text())
-            RNA.update_fold_params()
-        case ParamSet.DNA:
-            RNA.params_load_DNA_Mathews2004()
-            RNA.params_load_from_string(_DNA_HELIX_PARAMS.read_text())
-        case ParamSet.RNA:
-            RNA.params_load_RNA_Turner2004()
-
-
-def _initiation(temperature: float) -> float:
-    """Cost in kcal/mol of joining two strands under the loaded parameters."""
-    return RNA.param(RNA.md(temperature=temperature)).DuplexInit / 100
-
-
-_FC = Base.from_char
-
-
-def score_duplex(pair: Duplex) -> Duplex:
-    """Fold with ViennaRNA duplexfold, count dinucleotide stacks on the fly."""
-    query, target = pair.query, pair.target
-    duplex = RNA.duplexfold(query, target)
-
-    O, C, U = StructureChar.OPEN, StructureChar.CLOSE, StructureChar.UNPAIRED
-
-    raw_q, sep, raw_t = duplex.structure.partition("&")
-    if not sep or len(raw_q) != len(query) or len(raw_t) != len(target):
-        return pair
-    qs = [StructureChar(c) for c in raw_q]
-    ts = [StructureChar(c) for c in raw_t]
-
-    if qs[-1] is U and ts[0] is U:
-        qs[-1], ts[0] = O, C
-    if qs[0] is U and ts[-1] is U:
-        qs[0], ts[-1] = O, C
-    if U in (qs[0], qs[-1], ts[0], ts[-1]):
-        return pair
-
-    stacks: dict[StackIndex, int] = {}
-    prev_q, prev_t = _G, _G
-    qi, tj = 0, len(target) - 1
-    while qi < len(query) and tj >= 0:
-        match qs[qi], ts[tj]:
-            case (StructureChar.UNPAIRED, StructureChar.CLOSE):
-                cur_q, cur_t = _FC(query[qi]), _G
-                qi += 1
-            case (StructureChar.OPEN, StructureChar.UNPAIRED):
-                cur_q, cur_t = _G, _FC(target[tj])
-                tj -= 1
-            case _:
-                cur_q, cur_t = _FC(query[qi]), _FC(target[tj])
-                qi += 1
-                tj -= 1
-        idx: StackIndex = (prev_q, cur_q, prev_t, cur_t)
-        stacks[idx] = stacks.get(idx, 0) + 1
-        prev_q, prev_t = cur_q, cur_t
-    terminal: StackIndex = (prev_q, _G, prev_t, _G)
-    stacks[terminal] = stacks.get(terminal, 0) + 1
-
-    return replace(pair, energy=duplex.energy, stacks=stacks)
-
-
-# ---------------------------------------------------------------------------
-# Pipeline phases
-# ---------------------------------------------------------------------------
-
-
-def generate_corpus(
-    dsm_id: DsmId, temperature: float, workers: int | None = None
-) -> tuple[float, list[Duplex]]:
-    """Generate and score a corpus at `temperature` in degrees Celsius.
-
-    Returns the initiation cost that every energy includes, then the corpus.
-    """
-    random.seed(SEED)
-    logger.info("generating corpus for {} at {}°C", dsm_id.id, temperature)
-    scored: list[Duplex] = []
-    with Pool(
-        workers, initializer=_init_worker, initargs=(dsm_id, temperature)
-    ) as pool:
-        initiation = pool.apply(_initiation, (temperature,))
-        for strategy in STRATEGIES:
-            pairs = generate_duplex_pairs(strategy, temperature)
-            scored.extend(pool.map(score_duplex, pairs))
-            logger.debug("{}: {} pairs scored", strategy.name, len(pairs))
-    logger.info("corpus: {} duplexes, initiation {}", len(scored), initiation)
-    return initiation, scored
-
-
-def _class_stacks(
-    stacks: dict[StackIndex, int], *, strand_symmetric: bool
-) -> dict[StackIndex, int]:
-    table = _CLASS_TABLE[strand_symmetric]
-    classes: dict[StackIndex, int] = {}
-    for k, v in stacks.items():
-        classes[table[k]] = classes.get(table[k], 0) + v
-    return classes
-
-
-def _regress(
-    energies: list[float], stacks_list: list[dict[StackIndex, int]]
-) -> dict[StackIndex, float]:
-    """Fit energy ~ stack counts via OLS, drop weak features, return coefficients."""
-    keys = sorted({k for s in stacks_list for k in s}, key=repr)
-    key_idx = {k: i for i, k in enumerate(keys)}
-
-    X = np.zeros((len(energies), len(keys)))
-    y = np.array(energies)
-    for i, s in enumerate(stacks_list):
-        for k, v in s.items():
-            X[i, key_idx[k]] = v
-
-    col_sums = X.sum(axis=0)
-    strong = [j for j in range(len(keys)) if col_sums[j] >= _MIN_STACK_COUNT]
-    weak_mask = col_sums < _MIN_STACK_COUNT
-    row_mask: NDArray[np.bool_] = (X[:, weak_mask] == 0).all(axis=1)
-    X_fit: NDArray[np.float64] = X[row_mask][:, strong]
-    y_fit: NDArray[np.float64] = y[row_mask]
-
-    regr = LinearRegression(fit_intercept=False).fit(X_fit, y_fit)
-    logger.info(
-        "regress: {} rows, {} features, rank {}", len(y_fit), X_fit.shape[1], regr.rank_
+def _read_viennarna_scalar(name: str) -> Energy:
+    dg37 = round(float(getattr(RNA.param(RNA.md(temperature=37.0)), name)) / 100, 4)
+    dh = round(
+        float(getattr(RNA.param(RNA.md(temperature=ABSOLUTE_ZERO)), name)) / 100, 4
     )
-    return {keys[j]: round(float(regr.coef_[i]), 4) for i, j in enumerate(strong)}
+    return Energy(dg37, dh)
 
 
-def fit(
-    scored: list[Duplex], initiation: float, *, strand_symmetric: bool
-) -> dict[StackIndex, float]:
-    """Linear regression: energy - initiation ~ symmetry-class counts, no intercept.
+def read_helix_energies() -> ParameterTable:
+    """Read exact published initiation, terminal pairs, and 36 stacks from ViennaRNA."""
+    init = _read_viennarna_scalar("DuplexInit")
+    term_au = _read_viennarna_scalar("TerminalAU")
 
-    Every duplex has two ends, so the fit cannot tell initiation from end costs.
+    pinned: dict[Slot, Energy] = {}
+    for q, t in PAIRS:
+        pinned[Section.TERMINAL_PAIR, f"{q}/{t}"] = (
+            Energy(0.0, 0.0) if (q, t) in {("C", "G"), ("G", "C")} else term_au
+        )
+
+    for q1, t1 in PAIRS:
+        for q2, t2 in PAIRS:
+            seq = f"{q1}{q2}&{t2}{t1}"
+            e37, e0 = (
+                float(
+                    RNA.fold_compound(
+                        seq, RNA.md(temperature=temp), RNA.OPTION_EVAL_ONLY
+                    ).eval_structure("(())")
+                )
+                for temp in (37.0, ABSOLUTE_ZERO)
+            )
+            end1 = pinned[Section.TERMINAL_PAIR, f"{q1}/{t1}"]
+            end2 = pinned[Section.TERMINAL_PAIR, f"{q2}/{t2}"]
+            pinned[Section.STACK, f"{q1}{q2}/{t1}{t2}"] = Energy(
+                round(e37 - init.dg37 - end1.dg37 - end2.dg37, 4),
+                round(e0 - init.dh - end1.dh - end2.dh, 4),
+            )
+    return ParameterTable(init, pinned)
+
+
+def training_strands() -> Iterator[tuple[str, str]]:
+    """Random strands that pair at both flanks and pair, wobble, or loop between."""
+
+    def strand(lo: int, hi: int) -> str:
+        return "".join(random.choices(BASES, k=random.randint(lo, hi)))
+
+    def complementary_strand(s: str, partners: dict[str, str] = WATSON_CRICK) -> str:
+        return "".join(random.choice(partners[b]) for b in reversed(s))
+
+    random.seed(19328471)
+    for samples, partners, size in (
+        (100_000, WATSON_CRICK, (4, 4)),
+        (100_000, WOBBLE, (4, 4)),
+        (50_000, None, (4, 4)),
+        (50_000, None, (0, 4)),
+    ):
+        ends = partners if partners is not None else WATSON_CRICK
+        for _ in range(samples):
+            left, right, middle = strand(10, 20), strand(10, 20), strand(*size)
+            across = (
+                complementary_strand(middle, partners)
+                if partners is not None
+                else strand(*size)
+            )
+            query = left + middle + right
+            target = (
+                complementary_strand(right[-4:], ends)
+                + complementary_strand(right[:-4])
+                + across
+                + complementary_strand(left[4:])
+                + complementary_strand(left[:4], ends)
+            )
+            yield query, target
+            yield target, query
+
+
+def fold_and_count_slots(
+    query: str, target: str
+) -> tuple[Energy, Counter[Slot]] | None:
+    """Fold at 37 °C with ViennaRNA and count directed alignment slots.
+
+    Returns None unless both ends are paired.
     """
-    active = [
-        (d.energy - initiation, d.stacks)
-        for d in scored
-        if d.energy is not None and d.energy < 0
+    duplex = RNA.duplexfold(query, target)
+    top, _, bottom = duplex.structure.partition("&")
+    if duplex.energy >= 0 or (len(top), len(bottom)) != (len(query), len(target)):
+        return None
+    if "." in (top[0], top[-1], bottom[0], bottom[-1]):
+        return None
+    cold = RNA.fold_compound(
+        f"{query}&{target}", RNA.md(temperature=ABSOLUTE_ZERO), RNA.OPTION_EVAL_ONLY
+    )
+    energy = Energy(float(duplex.energy), float(cold.eval_structure(top + bottom)))
+
+    counts: Counter[Slot] = Counter()
+    bq, bt = "-", "-"
+    i, j = 0, len(target) - 1
+    while i < len(query) and j >= 0:
+        facing = top[i] + bottom[j]
+        cq = "-" if facing == "(." else query[i]
+        ct = "-" if facing == ".)" else target[j]
+        i += cq != "-"
+        j -= ct != "-"
+        slot = transition_slot(bq, cq, bt, ct)
+        if slot is None:
+            raise ValueError(f"impossible step: {(bq, cq, bt, ct)}")
+        counts[slot] += 1
+        bq, bt = cq, ct
+    end_slot = transition_slot(bq, "-", bt, "-")
+    if end_slot is None:
+        raise ValueError(f"impossible end step: {(bq, '-', bt, '-')}")
+    counts[end_slot] += 1
+    return energy, counts
+
+
+def _accumulate_batch(
+    is_symmetric: bool,
+    helix: ParameterTable,
+    slot_to_col: dict[Slot, int],
+    strands: tuple[tuple[str, str], ...],
+) -> tuple[Array, Array]:
+    folded = [
+        f for f in (fold_and_count_slots(*pair) for pair in strands) if f is not None
     ]
-    energies = [e for e, _ in active]
+    counts = np.zeros((len(folded), len(slot_to_col)), dtype=np.float64)
+    residual = np.zeros((len(folded), 2), dtype=np.float64)
+    for row_idx, (energy, slots) in enumerate(folded):
+        fixed_dg, fixed_dh = helix.initiation
+        row = counts[row_idx]
+        for slot, n in slots.items():
+            if slot in helix.entries:
+                fixed_dg += n * helix.entries[slot].dg37
+                fixed_dh += n * helix.entries[slot].dh
+            else:
+                row[slot_to_col[canonical_slot(slot, is_symmetric=is_symmetric)]] += n
+        residual[row_idx, 0] = energy.dg37 - fixed_dg
+        residual[row_idx, 1] = energy.dh - fixed_dh
+    return counts.T @ counts, counts.T @ residual
 
-    class_stacks = [
-        _class_stacks(s, strand_symmetric=strand_symmetric) for _, s in active
+
+def fit_parameter_set(params: ParamSet, workers: int | None = None) -> ParameterTable:
+    """Keep published helix energies fixed and fit all 137 loop/bulge slots."""
+    symmetric = params.is_symmetric
+    free_slots = sorted(
+        {canonical_slot(s, is_symmetric=symmetric) for s in FITTED_SLOTS}
+    )
+    slot_to_col = {slot: i for i, slot in enumerate(free_slots)}
+
+    with Pool(workers, params.load_viennarna) as pool:
+        helix = pool.apply(read_helix_energies)
+        batches = batched(training_strands(), 1000, strict=True)
+        batch_sums = list(
+            pool.imap(
+                partial(_accumulate_batch, symmetric, helix, slot_to_col), batches
+            )
+        )
+
+    n_vars = len(free_slots)
+    xtx: Array = sum(
+        (b[0] for b in batch_sums), start=np.zeros((n_vars, n_vars), dtype=np.float64)
+    )
+    xty: Array = sum(
+        (b[1] for b in batch_sums), start=np.zeros((n_vars, 2), dtype=np.float64)
+    )
+    missing = [
+        s for s, seen in zip(free_slots, np.diagonal(xtx), strict=True) if seen == 0
     ]
-    return _regress(energies, class_stacks)
+    if len(missing) > 0:
+        raise RuntimeError(f"{params}: unobserved features in fit: {missing}")
+
+    solved: Array = np.linalg.lstsq(xtx, xty, rcond=None)[0].round(4)
+    fitted = {
+        slot: Energy(float(solved[i, 0]), float(solved[i, 1]))
+        for i, slot in enumerate(free_slots)
+    }
+    return ParameterTable(
+        helix.initiation,
+        {
+            **helix.entries,
+            **{
+                slot: fitted[canonical_slot(slot, is_symmetric=symmetric)]
+                for slot in FITTED_SLOTS
+            },
+        },
+    )
 
 
-_N_SUBS = (Base.A, Base.C, Base.G, Base.U)
+def write_toml(
+    table: ParameterTable,
+    title: str,
+    strand_t: tuple[str, str],
+    path: Path,
+) -> None:
+    """Write all 180 directed entries in the single TOML schema."""
+    qt, tt = strand_t
 
+    def fmt_key(key: str) -> str:
+        if "/" not in key:
+            return key
+        q, t = key.split("/")
+        return f'"{q.replace("U", qt)}/{t.replace("U", tt)}"'
 
-@cache
-def _expand_n(stack: StackIndex) -> tuple[StackIndex, ...]:
-    """Expand N bases to all ACGU combinations. No-N stacks return (self,)."""
-    if Base.N not in stack:
-        return (stack,)
-    result: list[StackIndex] = []
-    for combo in product(*(_N_SUBS if b is Base.N else (b,) for b in stack)):
-        result.append((combo[0], combo[1], combo[2], combo[3]))
-    return tuple(result)
+    def fmt_energy(e: Energy) -> str:
+        return f"{{ dG37 = {e.dg37 + 0.0:.4f}, dH = {e.dh + 0.0:.4f} }}"
 
-
-def build_matrix(coefs: dict[StackIndex, float], *, strand_symmetric: bool) -> DsmData:
-    """Fill the 36x36 matrix from regression coefficients. N entries get max over ACGU."""
-    table = _CLASS_TABLE[strand_symmetric]
-    dsm = DsmData(np.full((DSM_N, DSM_N), DsmData.UNOBSERVED))
-    observed = 0
-    for stack in product(Base, Base, Base, Base):
-        val = max(coefs.get(table[k], DsmData.UNOBSERVED) for k in _expand_n(stack))
-        dsm.set(stack, val)
-        if val < DsmData.UNOBSERVED:
-            observed += 1
-    logger.info("matrix: {}/{} cells observed", observed, DSM_N * DSM_N)
-    return dsm
-
-
-def build_table(
-    dsm_id: DsmId, temperature: float, workers: int | None = None
-) -> DsmTable:
-    """Full pipeline: generate corpus → fit → build matrix → symmetrize → DsmTable."""
-    strand_sym = dsm_id.params.strand_symmetric
-    initiation, corpus = generate_corpus(dsm_id, temperature, workers)
-    coefs = fit(corpus, initiation, strand_symmetric=strand_sym)
-    raw = build_matrix(coefs, strand_symmetric=strand_sym)
-    dsm = raw.symmetrize() if strand_sym else raw
-    return DsmTable(dsm_id.id, dsm_id.params, temperature, initiation, dsm)
-
-
-def run_pipeline(
-    dsm_id: DsmId, temperature: float, output: Path, workers: int | None = None
-) -> DsmTable:
-    table = build_table(dsm_id, temperature, workers)
-    table.save(output)
-    logger.success("{}/{}/{}.tsv", output, dsm_id.id, int(temperature))
-    return table
-
-
-def generate_all(output: Path, workers: int | None = None) -> list[DsmTable]:
-    return [
-        run_pipeline(dsm_id, temperature, output, workers)
-        for dsm_id in ALL_DSM_IDS
-        for temperature in dsm_id.temperatures
-    ]
-
-
-_RUST_TABLES = Path(__file__).parents[2] / "src" / "dsm" / "tables"
-
-
-def emit_rust_mod(path: Path) -> None:
-    """Write `mod.rs`: one `mod` line per table file plus the `TABLES` registry."""
-    mods = [(d.id, int(t)) for d in ALL_DSM_IDS for t in d.temperatures]
     lines = [
-        "//! Bundled DSM tables.",
-        "//! Generated by tools/dsm/pipeline.py",
+        f"# {title}",
+        (
+            "# Free energy at 37 °C (dG37) and enthalpy (dH) in kcal/mol,"
+            " by tools/dsm/pipeline.py."
+        ),
+        "# Sequence keys are 5'->3' query / 3'->5' target.",
         "",
-        "use super::DsmTable;",
-        "use crate::types::Energy;",
-        "",
-        *(f"mod {n};" for n in sorted(f"{i}_{t}" for i, t in mods)),
-        "",
-        "pub(crate) static TABLES: &[(&str, i32, Energy, &DsmTable)] = &[",
-        *(f'    ("{i}", {t}, {i}_{t}::INITIATION, &{i}_{t}::TABLE),' for i, t in mods),
-        "];",
+        f"initiation = {fmt_energy(table.initiation)}",
     ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _ = path.write_text("\n".join(lines) + "\n")
+
+    for section in Section:
+        rows = sorted(
+            (fmt_key(k), e) for (sec, k), e in table.entries.items() if sec == section
+        )
+        lines.extend(["", f"[{section}]"])
+        lines.extend(f"{k} = {fmt_energy(e)}" for k, e in rows)
+
+    text = "\n".join(lines) + "\n"
+    _ = tomllib.loads(text)
+    _ = path.write_text(text)
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-app = typer.Typer()
-
-_DSM_BY_ID = {d.id: d for d in ALL_DSM_IDS}
-
-
-@app.command("all")
-def cmd_all(
-    output: Annotated[Path, typer.Option(help="Output directory")] = Path("."),
+def main(
+    output: Annotated[Path, typer.Option(help="Output directory")] = TABLES,
     workers: Annotated[int | None, typer.Option(help="Pool size")] = None,
 ) -> None:
-    _ = generate_all(output, workers)
-
-
-@app.command("one")
-def cmd_one(
-    dsm_id: Annotated[str, typer.Argument(help="DSM ID")],
-    temperature: Annotated[float, typer.Argument(help="Temperature in Celsius")],
-    output: Annotated[Path, typer.Option(help="Output directory")] = Path("."),
-    workers: Annotated[int | None, typer.Option(help="Pool size")] = None,
-) -> None:
-    """Generate one DSM at `temperature` in degrees Celsius."""
-    did = _DSM_BY_ID.get(dsm_id)
-    if did is None:
-        logger.error("unknown DSM ID '{}', valid: {}", dsm_id, ", ".join(_DSM_BY_ID))
-        raise SystemExit(1)
-    _ = run_pipeline(did, temperature, output, workers)
-
-
-@app.command("rust")
-def cmd_rust(
-    output: Annotated[Path, typer.Option(help="Rust output directory")] = _RUST_TABLES,
-    workers: Annotated[int | None, typer.Option(help="Pool size")] = None,
-) -> None:
-    """Generate every `{id}_{temperature}.rs` table for the runtime, then `mod.rs`."""
-    for dsm_id in ALL_DSM_IDS:
-        for temperature in dsm_id.temperatures:
-            path = output / f"{dsm_id.id}_{int(temperature)}.rs"
-            build_table(dsm_id, temperature, workers).emit_rust(path)
-            logger.success("{}", path)
-    emit_rust_mod(output / "mod.rs")
-    logger.success("{}", output / "mod.rs")
+    """Fit every parameter set and write the four bundled TOML files."""
+    for params in ParamSet:
+        table = fit_parameter_set(params, workers)
+        if params is ParamSet.S95:
+            write_toml(
+                table,
+                params.description,
+                params.strand_t_letter,
+                output / "s95_rna_dna.toml",
+            )
+            mirrored = ParameterTable(
+                table.initiation,
+                {swap_strands(slot): e for slot, e in table.entries.items()},
+            )
+            qt, tt = params.strand_t_letter
+            write_toml(
+                mirrored,
+                "Sugimoto 1995, DNA query / RNA target",
+                (tt, qt),
+                output / "s95_dna_rna.toml",
+            )
+            print("s95: wrote s95_rna_dna.toml and s95_dna_rna.toml")
+        else:
+            write_toml(
+                table,
+                params.description,
+                params.strand_t_letter,
+                output / f"{params}.toml",
+            )
+            print(f"{params}: wrote {params}.toml")
 
 
 if __name__ == "__main__":
-    app()
+    typer.run(main)

@@ -2,7 +2,7 @@
 name = "risearch-dsm"
 version = "0.0.0"
 requires-python = ">=3.14"
-description = "DSM table generation pipeline for risearch"
+description = "Energy parameter generator for risearch"
 dependencies = [
     "scikit-learn",
     "numpy",
